@@ -222,7 +222,7 @@ class EndToEnd(unittest.TestCase):
         self.write("x", "1\n")
         self.git("add", "x")
         out = self.run_tool(
-            f"zsh -fc 'source {ZSH_WRAPPER}; git status --short; "
+            f"zsh -fc 'source {ZSH_WRAPPER}; git status --porcelain; "
             f"git commit -m \"via zsh\" --ai'", "y\n")
         self.assertIn("A  x", out)          # plain git still works
         self.assertIn("EXIT=0", out)

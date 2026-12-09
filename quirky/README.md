@@ -1,8 +1,9 @@
 # quirky/
 
-Toys for this Emacs config. Loaded from `.spacemacs` (`dotspacemacs/user-config`,
-the `quirkyFeatures` block) out of whichever branch is checked out in
-`~/git/personalemacs`.
+Toys for this Emacs config (and one for the terminal). The Emacs ones load from
+`.spacemacs` (`dotspacemacs/user-config`, the `quirkyFeatures` block) out of
+whichever branch is checked out in `~/git/personalemacs`; `git commit --ai` loads
+from `~/.zshrc`.
 
 ## cursed-gotchi.el: a cursed spirit that eats your saves
 
@@ -42,6 +43,57 @@ The mode line shows `(^ω^) Lv4 ■■■■□` (face, level, hunger). Click it
 
 Notes: if two Emacs instances run at once, the last one to save wins.
 Everything tunable is in `M-x customize-group RET cursed-gotchi`.
+
+## git commit --ai: detailed commit messages you approve first
+
+```sh
+git commit -m "why I did this" --ai      # staged changes
+git commit -am "note" --ai               # all tracked changes
+git commit --ai                          # no note: Claude infers the why (or says it can't)
+```
+
+Claude reads what's about to be committed (diff, file list, branch, recent subjects,
+test result) and writes a long-form message:
+
+```
+feat(quirky): add cursed-gotchi pet that eats saves
+
+<what it does and the problem it solves>
+
+What changed:
+- ...
+Why:
+- ...            (from your -m note; "Not stated by the author." if unclear)
+Testing:
+- ...            (only what the test run shows; never invented)
+
+Status: experimental - <reason>        stable | experimental | work-in-progress
+Risk: low - <what could break>
+```
+
+It's printed in the terminal and **nothing is committed until you answer `y`**.
+`e` opens it in your editor, `r` regenerates (optionally with a nudge, e.g. "shorter"),
+`n` aborts and keeps it in `.git/AI_COMMIT_EDITMSG`. Your `-m` text is a note *to
+Claude*, not the message. Everything else (`-a`, `--amend`, `-s`, `--no-verify`,
+`--trailer`, paths) goes through to `git commit`; hooks still run.
+
+| setting (per repo, `git config …`) | effect |
+|---|---|
+| `aicommit.testCommand "make -C quirky test"` | run before writing; pass/fail + output tail feed the Testing section |
+| `aicommit.model` | default `claude-opus-5-5` |
+| `aicommit.effort` | `low`…`max`, default `medium` (lower = faster) |
+
+- Runs through the `claude` CLI with your Claude Code login: no API key, no tools,
+  your hooks skipped, run outside the repo so no `CLAUDE.md` is read. Usage counts
+  toward your Claude plan.
+- It **sends the diff to Anthropic**. On repos where code mustn't leave the machine,
+  just don't add `--ai`.
+- Very large diffs: whole-file patches are sent smallest-first up to ~200 KB; the rest
+  go as diffstat lines, and the tool tells you which.
+- Wiring: `quirky/ai-commit.zsh` (sourced from `~/.zshrc`) defines a `git` function
+  that only intercepts `git commit … --ai`; `~/.local/bin/git-ai-commit` also makes
+  `git ai-commit …` work in any shell.
+- Tests: `make -C quirky test-py` (temp repos, a stub `claude`, answers typed into a pty).
 
 ## Planned
 

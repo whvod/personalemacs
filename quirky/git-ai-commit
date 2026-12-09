@@ -294,14 +294,20 @@ class Spinner:
 def ask(question):
     """Read an answer from the terminal; None when there is no terminal."""
     try:
-        tty = open("/dev/tty", "r+")
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     except OSError:
         return None
-    with tty:
-        tty.write(question)
-        tty.flush()
-        line = tty.readline()
-    return line.strip() if line else "n"
+    data = b""
+    try:
+        os.write(fd, question.encode())
+        while not data.endswith(b"\n"):
+            chunk = os.read(fd, 1024)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(fd)
+    return data.decode(errors="replace").strip() if data else "n"
 
 
 def show(message, header):

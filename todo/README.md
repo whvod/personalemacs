@@ -16,6 +16,7 @@ done
 | # | feature | status |
 |---|---|---|
 | — | Tamagotchi (`quirky/cursed-gotchi.el`) | **done** on `quirkyFeatures` |
+| — | `git commit --ai` detailed messages (`quirky/git-ai-commit`) | **done** on `quirkyFeatures` |
 | 01 | [Rubber-duck AI](01-rubber-duck.md) | todo |
 | 02 | [Custom `zone` screensavers](02-zone-screensavers.md) | todo |
 | 03 | [Haiku commit messages](03-haiku-commits.md) | todo |

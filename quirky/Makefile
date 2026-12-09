@@ -1,11 +1,16 @@
 EMACS ?= emacs
 
-test:
+test: test-el test-py
+
+test-el:
 	$(EMACS) -Q --batch -L . -l test/cursed-gotchi-test.el -f ert-run-tests-batch-and-exit
+
+test-py:
+	python3 -m unittest discover -s test -p 'test_*.py'
 
 compile:
 	$(EMACS) -Q --batch -L . --eval "(setq byte-compile-error-on-warn t)" \
 	  -f batch-byte-compile cursed-gotchi.el
 	rm -f *.elc
 
-.PHONY: test compile
+.PHONY: test test-el test-py compile
