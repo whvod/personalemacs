@@ -598,6 +598,10 @@ If you are unsure, try setting them in `dotspacemacs/user-config' first."
   ;; connection hung package installs forever on this network (the idle
   ;; connection to MELPA was silently dropped and Emacs has no timeout).
   (setq url-http-attempt-keepalives nil)
+
+  ;; ~/.spacemacs is a symlink into ~/git/personalemacs; open it without the
+  ;; "follow link?" prompt every time (SPC f e d).
+  (setq vc-follow-symlinks t)
   )
 
 (defun dotspacemacs/user-config ()
@@ -693,6 +697,24 @@ before packages are loaded."
     (spacemacs/set-leader-keys-for-major-mode mode
       "L"  #'my/latex-live-preview
       "pa" #'preview-auto-mode))
+
+  ;; ---- quirkyFeatures ---------------------------------------------------
+  ;; Toys from this repo's quirky/ folder. The path is resolved through the
+  ;; symlink, so whatever branch is checked out in ~/git/personalemacs is
+  ;; what runs.
+  (let ((quirky (expand-file-name
+                 "quirky" (file-name-directory
+                           (file-truename dotspacemacs-filepath)))))
+    (unless (file-directory-p quirky)
+      (setq quirky (expand-file-name "~/git/personalemacs/quirky")))
+    (when (file-directory-p quirky)
+      (add-to-list 'load-path quirky)
+      ;; Cursed-spirit pet: saves feed it, arrow keys hurt it, hjkl it loves.
+      (when (require 'cursed-gotchi nil t)
+        (cursed-gotchi-mode 1)
+        (spacemacs/set-leader-keys
+          "og" #'cursed-gotchi          ; SPC o g  show / hide the pet
+          "oG" #'cursed-gotchi-status)))) ; SPC o G  vitals in the echo area
   )
 
 
