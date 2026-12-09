@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""git-ai-commit: a detailed, AI-written commit message that you approve first.
+
+    git commit -m "why I did this" --ai          (needs quirky/ai-commit.zsh)
+    git ai-commit [git commit args] [-m note]    (direct)
+
+Claude (through the `claude` CLI and your Claude Code login) reads what is
+about to be committed and writes a message covering what changed, why, the
+state of testing, and whether the change is stable, experimental or a work
+in progress.  It is shown in the terminal; nothing is committed until you
+answer y.
+
+The -m text is not the message: it is your note to Claude about the why.
+Every other argument (-a, --amend, -s, --no-verify, --trailer, paths, ...)
+is passed through to `git commit`.
+
+Per-repo settings (git config):
+    aicommit.testCommand   run before writing the message; its result goes in
+                           the Testing section (e.g. "make -C quirky test").
+                           Without it the message says tests were not run.
+    aicommit.model         default: claude-opus-5-5
+    aicommit.effort        low | medium | high | xhigh | max (default: medium)
+
+Environment: AICOMMIT_SKIP_TESTS=1 skips the test command once;
+AICOMMIT_CLAUDE overrides the path of the `claude` executable.
+"""
+
+import itertools
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+
+DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_EFFORT = "medium"
+DIFF_BUDGET = 200_000        # characters of patch text; bigger patches go as stats only
+TEST_TAIL_LINES = 60
+MESSAGE_FILE = "AI_COMMIT_EDITMSG"
+
+SYSTEM_PROMPT = (
+    "You write git commit messages from a diff and the context around it. "
+    "Reply with the commit message only: plain text, no preamble, no code "
+    "fences, no Markdown headings or bold."
+)
+
+INSTRUCTIONS = """\
+Write a detailed commit message for the change above.
+
+Format (plain text; wrap body lines at 72 columns):
+
+<Subject: imperative mood, at most 72 characters. Use a Conventional Commits
+prefix (feat, fix, refactor, perf, docs, test, build, ci, chore) with an
+optional scope, unless the recent commits clearly follow another convention;
+then follow theirs.>
+
+<One short paragraph: what this commit does and the problem it solves.>
+
+What changed:
+- <Concrete changes grouped by area or file: functions, behaviour,
+  interfaces, config keys, removed or renamed things. Enough detail that a
+  reviewer can find each change in the diff.>
+
+Why:
+- <The motivation. Use the author's note when there is one. If the reason
+  is not evident from the note or the diff, write "Not stated by the
+  author." instead of guessing.>
+
+Testing:
+- <Only what the test evidence supports: tests added or changed, the
+  command that was run and its result. If no tests were run, say so
+  plainly. Never claim tests pass without a passing run in the evidence.>
+
+Status: <stable | experimental | work-in-progress> - <one-line reason>
+Risk: <low | medium | high> - <what could break; migrations; follow-ups>
+
+Status guide: "experimental" is new behaviour that is not yet proven or
+relied on (a feature/spike/quirky branch, a flag, a prototype, no tests, the
+author calling it a try). "work-in-progress" is visibly incomplete (TODOs,
+stubs, failing tests, the author saying so). Otherwise "stable".
+"""
+
+TEST_FILE = re.compile(
+    r"(^|/)(tests?|spec|specs|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]+$"
+    r"|\.(test|spec)\.[^/]+$|-tests?\.[^/]+$")
+
+# `git commit` options whose value can be the next argument.
+VALUE_SHORT = set("mFCct")
+VALUE_LONG = {"--message", "--file", "--reuse-message", "--reedit-message",
+              "--fixup", "--squash", "--author", "--date", "--template",
+              "--cleanup", "--trailer", "--pathspec-from-file"}
+# Short options that only take a value when it is attached (-uno, -Skeyid).
+ATTACHED_ONLY_SHORT = set("uS")
+# Ways of supplying a message that make no sense together with --ai.
+CONFLICTS = {"-F", "--file", "-C", "--reuse-message", "-c", "--reedit-message",
+             "--fixup", "--squash"}
+
+
+class Abort(Exception):
+    """Stop with a message and an exit code."""
+
+    def __init__(self, message, code=1):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class Plan:
+    notes: list = field(default_factory=list)        # -m values
+    passthrough: list = field(default_factory=list)  # args for git commit
+    pathspecs: list = field(default_factory=list)
+    all: bool = False
+    amend: bool = False
+    include: bool = False
+    allow_empty: bool = False
+    conflicts: list = field(default_factory=list)
+
+
+def parse_args(argv):
+    """Split `git commit` arguments into Claude's notes and git's arguments."""
+    p = Plan()
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--ai":
+            i += 1
+            continue
+        if arg == "--":
+            p.pathspecs += argv[i + 1:]
+            p.passthrough += argv[i:]
+            break
+        if arg.startswith("--"):
+            name, eq, value = arg.partition("=")
+            takes_next = name in VALUE_LONG and not eq
+            if takes_next and i + 1 >= len(argv):
+                raise Abort(f"option {name} needs a value")
+            if name == "--message":
+                p.notes.append(value if eq else argv[i + 1])
+                i += 1 if eq else 2
+                continue
+            if name in CONFLICTS:
+                p.conflicts.append(name)
+            p.all |= name == "--all"
+            p.amend |= name == "--amend"
+            p.include |= name == "--include"
+            p.allow_empty |= name == "--allow-empty"
+            p.passthrough += argv[i:i + (2 if takes_next else 1)]
+            i += 2 if takes_next else 1
+            continue
+        if arg.startswith("-") and len(arg) > 1:
+            consumed_next = False
+            for j in range(1, len(arg)):
+                ch = arg[j]
+                if ch in VALUE_SHORT:
+                    value = arg[j + 1:]
+                    if not value:
+                        if i + 1 >= len(argv):
+                            raise Abort(f"option -{ch} needs a value")
+                        value, consumed_next = argv[i + 1], True
+                    if ch == "m":
+                        p.notes.append(value)
+                    else:
+                        if "-" + ch in CONFLICTS:
+                            p.conflicts.append("-" + ch)
+                        p.passthrough += ["-" + ch, value]
+                    break
+                if ch in ATTACHED_ONLY_SHORT:
+                    p.passthrough.append("-" + arg[j:])
+                    break
+                p.all |= ch == "a"
+                p.include |= ch == "i"
+                p.passthrough.append("-" + ch)
+            i += 2 if consumed_next else 1
+            continue
+        p.pathspecs.append(arg)
+        p.passthrough.append(arg)
+        i += 1
+    return p
+
+
+# ---------------------------------------------------------------- git
+
+def git(*args, check=True):
+    r = subprocess.run(["git", *args], capture_output=True, text=True,
+                       errors="replace")
+    if check and r.returncode != 0:
+        raise Abort(r.stderr.strip() or f"git {' '.join(args)} failed")
+    return r.stdout
+
+
+def git_config(key):
+    return git("config", "--get", key, check=False).strip() or None
+
+
+def has_commit(ref):
+    return subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref + "^{commit}"],
+                          capture_output=True).returncode == 0
+
+
+def diff_spec(plan):
+    """`git diff` arguments approximating what this commit will contain."""
+    empty_tree = git("hash-object", "-t", "tree", "/dev/null").strip()
+    if plan.amend:
+        base = "HEAD^" if has_commit("HEAD^") else empty_tree
+    else:
+        base = "HEAD" if has_commit("HEAD") else empty_tree
+    if plan.pathspecs:
+        # `git commit <paths>` takes those paths from the working tree.
+        return [base] if plan.include else [base, "--", *plan.pathspecs]
+    if plan.all:
+        return [base]
+    return ["--cached", base]
+
+
+def split_patch(patch):
+    """[(path, text)] for each file in a unified diff."""
+    chunks = re.split(r"(?m)^(?=diff --git )", patch)
+    out = []
+    for chunk in chunks:
+        if not chunk.strip():
+            continue
+        m = re.match(r"diff --git a/(.*?) b/(.*)", chunk)
+        out.append((m.group(2) if m else "?", chunk))
+    return out
+
+
+def budget_patch(patch, budget=DIFF_BUDGET):
+    """Keep whole file patches, smallest first, within BUDGET characters.
+    Returns (kept_patch_text, [(path, changed_lines)] omitted)."""
+    chunks = split_patch(patch)
+    if sum(len(t) for _, t in chunks) <= budget:
+        return patch, []
+    kept, omitted, used = set(), [], 0
+    for idx, (path, text) in sorted(enumerate(chunks), key=lambda c: len(c[1][1])):
+        if used + len(text) <= budget:
+            kept.add(idx)
+            used += len(text)
+        else:
+            changed = sum(1 for line in text.splitlines()
+                          if line[:1] in "+-" and line[:3] not in ("+++", "---"))
+            omitted.append((path, changed))
+    text = "".join(t for idx, (_, t) in enumerate(chunks) if idx in kept)
+    return text, omitted
+
+
+# ---------------------------------------------------------------- terminal
+
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+def paint(code, text):
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+class Spinner:
+    """Elapsed-time spinner on stderr while something slow runs."""
+
+    def __init__(self, label):
+        self.label = label
+        self.start = time.monotonic()
+        self._stop = threading.Event()
+        self._thread = None
+
+    @property
+    def elapsed(self):
+        return time.monotonic() - self.start
+
+    def __enter__(self):
+        if sys.stderr.isatty():
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        return self
+
+    def _run(self):
+        for frame in itertools.cycle("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"):
+            if self._stop.wait(0.1):
+                break
+            sys.stderr.write(f"\r{paint('35', frame)} {self.label}  "
+                             f"{paint('2', f'{self.elapsed:.0f}s')}\033[K")
+            sys.stderr.flush()
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        if self._thread:
+            self._thread.join()
+            sys.stderr.write("\r\033[K")
+            sys.stderr.flush()
+
+
+def ask(question):
+    """Read an answer from the terminal; None when there is no terminal."""
+    try:
+        tty = open("/dev/tty", "r+")
+    except OSError:
+        return None
+    with tty:
+        tty.write(question)
+        tty.flush()
+        line = tty.readline()
+    return line.strip() if line else "n"
+
+
+def show(message, header):
+    width = min(shutil.get_terminal_size((88, 20)).columns, 100)
+    print()
+    print(paint("35;1", "── " + header + " " + "─" * max(3, width - len(header) - 4)))
+    for line in message.rstrip("\n").splitlines():
+        print(paint("35", "│ ") + line)
+    print(paint("35", "─" * width))
+
+
+# ---------------------------------------------------------------- Claude
+
+def generate(prompt, model, effort):
+    exe = os.environ.get("AICOMMIT_CLAUDE") or shutil.which("claude")
+    if not exe:
+        raise Abort("the `claude` CLI is not on PATH (it writes the message)")
+    cmd = [exe, "-p", "--model", model, "--effort", effort,
+           "--tools", "", "--system-prompt", SYSTEM_PROMPT,
+           "--no-session-persistence", "--setting-sources", "",
+           "--output-format", "text"]
+    with tempfile.TemporaryDirectory() as tmp, \
+            Spinner(f"Claude ({model}) is writing the commit message"):
+        # Run outside the repo so no project CLAUDE.md is pulled in.
+        try:
+            r = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
+                               errors="replace", cwd=tmp, timeout=900)
+        except subprocess.TimeoutExpired:
+            raise Abort("claude did not answer within 15 minutes")
+    if r.returncode != 0 or not r.stdout.strip():
+        detail = (r.stderr or r.stdout).strip() or f"exit code {r.returncode}"
+        raise Abort(f"claude failed: {detail}")
+    return clean(r.stdout)
+
+
+def clean(text):
+    text = text.strip()
+    fence = re.fullmatch(r"```[\w-]*\n(.*)\n```", text, flags=re.S)
+    if fence:
+        text = fence.group(1).strip()
+    return "\n".join(line.rstrip() for line in text.splitlines()) + "\n"
+
+
+def build_prompt(ctx):
+    def section(tag, body):
+        return f"<{tag}>\n{body.rstrip() or '(none)'}\n</{tag}>\n"
+
+    omitted = "\n".join(f"{path} ({n} changed lines; see diffstat)"
+                        for path, n in ctx["omitted"])
+    return "".join([
+        section("author_note", "\n\n".join(ctx["notes"]) or "(none given)"),
+        section("repository", ctx["repo"]),
+        section("branch", ctx["branch"]),
+        section("commit_kind", ctx["kind"]),
+        section("recent_commits", ctx["recent"]),
+        section("files", ctx["name_status"]),
+        section("diffstat", ctx["stat"]),
+        section("test_files_touched", "\n".join(ctx["test_files"])),
+        section("test_evidence", ctx["tests"]),
+        section("patches_omitted_for_size", omitted),
+        section("diff", ctx["patch"]),
+        "\n", INSTRUCTIONS,
+        ("\nExtra direction from the author for this attempt: " + ctx["steer"] + "\n")
+        if ctx.get("steer") else "",
+    ])
+
+
+# ---------------------------------------------------------------- main flow
+
+def run_tests(command, toplevel):
+    with Spinner(f"running tests: {command}"):
+        try:
+            r = subprocess.run(command, shell=True, cwd=toplevel, capture_output=True,
+                               stdin=subprocess.DEVNULL, text=True,
+                               errors="replace", timeout=1800)
+            code, output = r.returncode, (r.stdout + r.stderr)
+        except subprocess.TimeoutExpired as e:
+            code, output = "timeout", str(e)
+    passed = code == 0
+    tail = "\n".join(output.rstrip().splitlines()[-TEST_TAIL_LINES:])
+    print(paint("32" if passed else "31;1",
+                f"• tests {'passed' if passed else 'FAILED'} ({command}, exit {code})"))
+    return (f"Command: {command}\nResult: {'PASSED' if passed else 'FAILED'} "
+            f"(exit {code})\nRun against the working tree just before committing.\n"
+            f"Last lines of output:\n{tail}")
+
+
+def collect(plan):
+    toplevel = git("rev-parse", "--show-toplevel").strip()
+    spec = diff_spec(plan)
+    flags = ["--no-color", "--no-ext-diff", "--find-renames"]
+    patch = git("diff", *flags, *spec)
+    if not patch.strip() and not (plan.amend or plan.allow_empty):
+        hint = ("Stage changes with `git add`, or add -a to commit tracked changes."
+                if git("status", "--porcelain").strip() else "The working tree is clean.")
+        raise Abort(f"Nothing to commit. {hint}")
+    name_status = git("diff", *flags, "--name-status", *spec)
+    kept, omitted = budget_patch(patch)
+
+    test_cmd = git_config("aicommit.testCommand")
+    if test_cmd and not os.environ.get("AICOMMIT_SKIP_TESTS"):
+        tests = run_tests(test_cmd, toplevel)
+    elif test_cmd:
+        tests = (f"A test command is configured ({test_cmd}) but was skipped for "
+                 "this commit (AICOMMIT_SKIP_TESTS). No tests were run.")
+    else:
+        tests = ("No test command is configured for this repository, so no tests "
+                 "were run at commit time.")
+
+    if omitted:
+        print(paint("33", f"• {len(omitted)} large file patch(es) sent as stats only: "
+                    + ", ".join(p for p, _ in omitted[:5])
+                    + (" …" if len(omitted) > 5 else "")))
+    paths = [line.split("\t")[-1] for line in name_status.splitlines() if "\t" in line]
+    branch = git("branch", "--show-current", check=False).strip() or "(detached HEAD)"
+    return {
+        "notes": plan.notes,
+        "repo": os.path.basename(toplevel),
+        "branch": branch,
+        "kind": ("amending the last commit (diff is against its parent)" if plan.amend
+                 else "new commit"),
+        "recent": git("log", "-8", "--format=%s", check=False),
+        "name_status": name_status,
+        "stat": git("diff", *flags, "--stat=100", "--summary", *spec),
+        "test_files": [p for p in paths if TEST_FILE.search(p)],
+        "tests": tests,
+        "omitted": omitted,
+        "patch": kept,
+    }
+
+
+def edit(path):
+    editor = git("var", "GIT_EDITOR").strip() or "vi"
+    subprocess.run(["sh", "-c", editor + ' "$@"', editor, path])
+
+
+def main(argv):
+    plan = parse_args(argv)
+    if plan.conflicts:
+        raise Abort(f"--ai writes the message itself; drop {', '.join(plan.conflicts)}", 2)
+    model = git_config("aicommit.model") or DEFAULT_MODEL
+    effort = git_config("aicommit.effort") or DEFAULT_EFFORT
+    ctx = collect(plan)
+    msg_path = os.path.join(git("rev-parse", "--absolute-git-dir").strip(), MESSAGE_FILE)
+
+    start = time.monotonic()
+    message = generate(build_prompt(ctx), model, effort)
+    while True:
+        with open(msg_path, "w") as f:
+            f.write(message)
+        show(message, f"AI commit message · {model} · {time.monotonic() - start:.0f}s")
+        if plan.passthrough:
+            print(paint("2", "  git commit " + " ".join(plan.passthrough)))
+        answer = ask(paint("1", "Commit with this message? ")
+                     + "[y]es  [e]dit  [r]egenerate  [n]o › ")
+        if answer is None:
+            raise Abort(f"No terminal to approve from; nothing committed.\n"
+                        f"Message saved: git commit -F {msg_path}", 1)
+        answer = answer.lower()
+        if answer in ("y", "yes"):
+            break
+        if answer in ("e", "edit"):
+            edit(msg_path)
+            with open(msg_path) as f:
+                message = f.read()
+            continue
+        if answer in ("r", "regenerate"):
+            ctx["steer"] = ask("Anything to steer it? (Enter to skip) › ") or ""
+            start = time.monotonic()
+            message = generate(build_prompt(ctx), model, effort)
+            continue
+        if answer in ("n", "no", "q", "quit"):
+            print(f"Nothing committed. The message is saved; to use it later:\n"
+                  f"  git commit -F {msg_path}")
+            return 1
+        # Anything else (including a bare Enter): ask again.
+
+    result = subprocess.run(["git", "commit", *plan.passthrough, "-F", msg_path])
+    if result.returncode == 0:
+        os.remove(msg_path)
+    return result.returncode
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Abort as e:
+        print(paint("31", f"git-ai-commit: {e}"), file=sys.stderr)
+        sys.exit(e.code)
+    except KeyboardInterrupt:
+        print("\nAborted; nothing committed.", file=sys.stderr)
+        sys.exit(130)
