@@ -22,7 +22,13 @@
           (cursed-gotchi--banner nil)
           (cursed-gotchi--preview nil)
           (cursed-gotchi--expansion 0)
-          (cursed-gotchi--anim-timer nil))
+          (cursed-gotchi--anim-timer nil)
+          (cursed-gotchi--duck-chat nil)
+          (cursed-gotchi--duck-line nil)
+          (cursed-gotchi--duck-last-nudge 0)
+          (cursed-gotchi--last-save (float-time))
+          (cursed-gotchi--duck-command-function
+           (lambda (_server) (error "Nothing should be sent in this test"))))
      (unwind-protect (progn ,@body)
        (cursed-gotchi--stop-animation)
        (when (get-buffer cursed-gotchi--buffer-name)
@@ -226,5 +232,145 @@
       (should-not (memq #'cursed-gotchi--pre-command pre-command-hook))
       (should-not (memq 'cursed-gotchi--mode-line-string global-mode-string))
       (should-not cursed-gotchi--tick-timer))))
+
+;;;; Rubber duck
+
+(defmacro cursed-gotchi-test--with-code (&rest body)
+  "Run BODY in an elisp buffer with point inside `demo-fn'."
+  (declare (indent 0))
+  `(with-temp-buffer
+     (emacs-lisp-mode)
+     (insert "(defun other () 1)\n\n(defun demo-fn (x)\n  (+ x 1))\n")
+     (goto-char (point-min))
+     (search-forward "(+ x")
+     ,@body))
+
+(defmacro cursed-gotchi-test--answering (yes-no strings choice &rest body)
+  "Run BODY with y-or-n-p answering YES-NO in turn, read-string STRINGS in
+turn (prompts collected in `prompts'), and completing-read returning CHOICE."
+  (declare (indent 3))
+  `(let ((yes-no ,yes-no) (strings ,strings) (prompts nil))
+     (cl-letf (((symbol-function 'y-or-n-p)
+                (lambda (p) (push p prompts) (pop yes-no)))
+               ((symbol-function 'read-string)
+                (lambda (p &rest _) (push p prompts) (or (pop strings) "")))
+               ((symbol-function 'completing-read)
+                (lambda (p &rest _) (push p prompts) ,choice)))
+       ,@body)))
+
+(defun cursed-gotchi-test--wait (pred)
+  (let ((n 0))
+    (while (and (not (funcall pred)) (< (cl-incf n) 100))
+      (accept-process-output nil 0.05))))
+
+(ert-deftest cursed-gotchi-duck-is-opt-in ()
+  (cursed-gotchi-test--with-pet
+    (cursed-gotchi-test--with-code
+      (cursed-gotchi-test--answering '(nil) nil nil
+        (should-error (cursed-gotchi-duck-talk) :type 'user-error)
+        (should (string-match-p "Rubber-duck mode is off" (car prompts)))))
+    (should-not (cursed-gotchi--get :duck))
+    (should-not cursed-gotchi--duck-chat)))
+
+(ert-deftest cursed-gotchi-duck-offline-sends-nothing ()
+  (cursed-gotchi-test--with-pet
+    (cursed-gotchi-test--with-code
+      (cursed-gotchi-test--answering '(t nil) '("it crashes" "") nil
+        (cursed-gotchi-duck-talk)
+        (cursed-gotchi-test--wait (lambda () (null cursed-gotchi--duck-chat)))
+        (should (cursed-gotchi--get :duck))                 ; opted in
+        (let ((asked (reverse prompts)))
+          (should (string-match-p "Send `demo-fn' (2 lines of" (nth 1 asked)))
+          (should (string-match-p "What did you expect `demo-fn' to do" (nth 2 asked)))
+          (should (string-match-p "What does `demo-fn' actually do" (nth 3 asked))))))
+    (should-not cursed-gotchi--duck-chat)
+    (should (string-match-p "Good luck" cursed-gotchi--duck-line))))
+
+(ert-deftest cursed-gotchi-duck-chat-with-a-server ()
+  (cursed-gotchi-test--with-pet
+    (let* ((dir (make-temp-file "duck" t))
+           (n 0)
+           (cursed-gotchi--duck-command-function
+            (lambda (server)
+              (cl-incf n)
+              (list "sh" "-c"
+                    (format "cat > %s/req%d.json; echo %s; echo 'What does demo-fn return for nil?'"
+                            dir n server)))))
+      (cursed-gotchi--set :duck t)
+      (cursed-gotchi-test--with-code
+        (cursed-gotchi-test--answering '(t) '("wrong value" "it returns 3" "") "copilot"
+          (cursed-gotchi-duck-talk)
+          (cursed-gotchi-test--wait (lambda () (null cursed-gotchi--duck-chat)))
+          (should (cl-some (lambda (p) (string-match-p "Which AI server" p)) prompts))
+          (should (cl-some (lambda (p) (string-match-p "copilot\nWhat does demo-fn return" p))
+                           prompts))))
+      (should (equal "copilot" (cursed-gotchi--get :duck-server)))
+      (should (= n 2))
+      (let ((first (json-read-file (expand-file-name "req1.json" dir)))
+            (second (json-read-file (expand-file-name "req2.json" dir))))
+        (should (string-match-p "rubber duck" (alist-get 'system first)))
+        (should (equal "low" (alist-get 'effort first)))
+        (let ((opening (alist-get 'content (aref (alist-get 'messages first) 0))))
+          (should (string-match-p "(defun demo-fn (x)" opening))
+          (should (string-match-p "in my words: wrong value" opening))
+          (should-not (string-match-p "defun other" opening)))
+        (let ((msgs (alist-get 'messages second)))
+          (should (= 3 (length msgs)))
+          (should (equal "assistant" (alist-get 'role (aref msgs 1))))
+          (should (equal "it returns 3" (alist-get 'content (aref msgs 2))))))
+      (delete-directory dir t))))
+
+(ert-deftest cursed-gotchi-duck-server-failure ()
+  (cursed-gotchi-test--with-pet
+    (let ((cursed-gotchi--duck-command-function
+           (lambda (_) (list "sh" "-c" "cat >/dev/null; echo 'boom: not set up' >&2; exit 1"))))
+      (cursed-gotchi--set :duck t)
+      (cursed-gotchi-test--with-code
+        (cursed-gotchi-test--answering '(t) '("") "personalserver"
+          (let ((inhibit-message t))
+            (cursed-gotchi-duck-talk)
+            (cursed-gotchi-test--wait (lambda () (null cursed-gotchi--duck-chat))))))
+      (should (string-match-p "Couldn't reach personalserver: boom: not set up"
+                              cursed-gotchi--duck-line)))))
+
+(ert-deftest cursed-gotchi-duck-nudges-only-when-opted-in ()
+  (cursed-gotchi-test--with-pet
+    (let ((file (make-temp-file "duck-nudge" nil ".el"))
+          (now (float-time)))
+      (unwind-protect
+          (save-window-excursion
+            (switch-to-buffer (find-file-noselect file))
+            (insert "(defun stuck () nil)")
+            (backward-char 3)
+            (setq cursed-gotchi--last-save (- now 2000))
+            (cursed-gotchi--duck-maybe-nudge now)
+            (should-not cursed-gotchi--duck-line)             ; opted out
+            (cursed-gotchi--set :duck t)
+            (cursed-gotchi--duck-maybe-nudge now)
+            (should (string-match-p "Stuck in `stuck'" cursed-gotchi--duck-line))
+            (setq cursed-gotchi--duck-line nil)
+            (cursed-gotchi--duck-maybe-nudge (+ now 60))     ; not again so soon
+            (should-not cursed-gotchi--duck-line)
+            (set-buffer-modified-p nil)                       ; saved: nothing to nag
+            (cursed-gotchi--duck-maybe-nudge (+ now 5000))
+            (should-not cursed-gotchi--duck-line)
+            (set-buffer-modified-p nil)
+            (kill-buffer))
+        (delete-file file)))))
+
+(ert-deftest cursed-gotchi-duck-toggle-persists-and-shows ()
+  (cursed-gotchi-test--with-pet
+    (let ((inhibit-message t)) (cursed-gotchi-duck-toggle))
+    (should (cursed-gotchi--get :duck))
+    (setq cursed-gotchi--state nil)
+    (cursed-gotchi--load 0)
+    (should (cursed-gotchi--get :duck))
+    (get-buffer-create cursed-gotchi--buffer-name)
+    (with-current-buffer cursed-gotchi--buffer-name (cursed-gotchi-view-mode))
+    (setq cursed-gotchi--duck-line "What did you expect?")
+    (cursed-gotchi--render)
+    (with-current-buffer cursed-gotchi--buffer-name
+      (should (string-match-p "D duck mode: on" (buffer-string)))
+      (should (string-match-p "│ What did you expect\\?" (buffer-string))))))
 
 ;;; cursed-gotchi-test.el ends here

@@ -20,3 +20,4 @@ done
 | 01 | [Rubber-duck AI](01-rubber-duck.md) | todo |
 | 02 | [Custom `zone` screensavers](02-zone-screensavers.md) | todo |
 | 03 | [Haiku commit messages](03-haiku-commits.md) | todo |
+| 04 | [Integrate claude and copilot into emacs] | todo

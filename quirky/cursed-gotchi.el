@@ -24,7 +24,14 @@
 ;;
 ;; Keys in the pet window:
 ;;   p pet   h/j/k/l play   r rename   v preview evolutions
+;;   t talk (rubber duck)   D duck mode on/off
 ;;   d domain expansion     q hide     ? help
+;;
+;; Rubber duck (opt-in, `D'): after `cursed-gotchi-duck-after' seconds of
+;; editing without saving, the pet offers to talk.  `t' asks, every time,
+;; whether to send the function at point to an AI server and which one
+;; (claude, copilot or personalserver, via ai_backends.py).  Say no and it
+;; still asks you questions, offline.
 ;;
 ;; Only saves made while you are running a command count as meals, so
 ;; `auto-save-visited-mode' and other timer-driven saves do not feed it.
@@ -34,10 +41,13 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
+(require 'json)
 
 (defvar evil-emacs-state-cursor)
 (defvar global-hl-line-mode)
 (declare-function evil-set-initial-state "evil-core" (mode state))
+(declare-function which-function "which-func" ())
+(declare-function add-log-current-defun "add-log" ())
 
 ;;;; Customization
 
@@ -101,6 +111,23 @@ That covers arrow keys, hunger, level-ups and evolutions."
 (defcustom cursed-gotchi-window-width 54
   "Width of the side window that shows the pet."
   :type 'integer)
+
+(defcustom cursed-gotchi-duck-after 1200
+  "Seconds of editing without a save before the rubber duck offers to talk.
+Only when duck mode is on (`cursed-gotchi-duck-toggle')."
+  :type 'integer)
+
+(defcustom cursed-gotchi-duck-key-hint "SPC o t"
+  "How the nudge tells you to start a rubber-duck chat."
+  :type 'string)
+
+(defcustom cursed-gotchi-duck-python "python3"
+  "Python used to run ai_backends.py."
+  :type 'string)
+
+(defcustom cursed-gotchi-duck-effort "low"
+  "Claude effort for duck questions (they are short)."
+  :type 'string)
 
 (defcustom cursed-gotchi-frame-interval 0.5
   "Seconds between animation frames while the pet window is visible."
@@ -323,13 +350,27 @@ That covers arrow keys, hunger, level-ups and evolutions."
 
 (defconst cursed-gotchi--buffer-name "*cursed-gotchi*")
 
+(defconst cursed-gotchi--dir
+  (file-name-directory (or load-file-name buffer-file-name default-directory))
+  "Where this file (and ai_backends.py) lives.")
+
+(defvar cursed-gotchi--last-save (float-time)
+  "When the user last saved a file in this session.")
+(defvar cursed-gotchi--duck-chat nil
+  "The rubber-duck conversation in progress, a plist, or nil.")
+(defvar cursed-gotchi--duck-line nil
+  "What the duck last said, shown in the pet window.")
+(defvar cursed-gotchi--duck-last-nudge 0)
+(defvar cursed-gotchi--duck-command-function #'cursed-gotchi--duck-command
+  "Function of SERVER returning the command that asks it (tests swap it).")
+
 (defun cursed-gotchi--new-state (&optional now)
   "A freshly hatched pet, born at NOW."
   (let ((now (or now (float-time))))
     (list :version 1 :name cursed-gotchi-default-name :born now
           :last-tick now :xp 0 :level 1 :hunger 80.0 :mood 70.0
           :meals 0 :snacks 0 :betrayals 0 :hjkl 0
-          :last-meal 0 :last-pet 0 :last-betrayal 0)))
+          :last-meal 0 :last-pet 0 :last-betrayal 0 :duck nil)))
 
 (defsubst cursed-gotchi--get (key)
   (plist-get cursed-gotchi--state key))
@@ -452,6 +493,7 @@ That covers arrow keys, hunger, level-ups and evolutions."
               ((and (< hunger 30) (>= old-hunger 30))
                (cursed-gotchi--chat "%s is hungry.  Save a file to feed it."
                                     (cursed-gotchi--get :name)))))
+      (cursed-gotchi--duck-maybe-nudge now)
       (when (zerop (% (cl-incf cursed-gotchi--ticks) 5))
         (cursed-gotchi--save))
       (cursed-gotchi--refresh))))
@@ -558,6 +600,7 @@ That covers arrow keys, hunger, level-ups and evolutions."
 Timer-driven saves (e.g. `auto-save-visited-mode') run outside any
 command, where `this-command' is nil."
   (when (and cursed-gotchi--state this-command)
+    (setq cursed-gotchi--last-save (float-time))
     (cursed-gotchi--feed nil (and buffer-file-name
                                   (file-name-nondirectory buffer-file-name)))))
 
@@ -787,6 +830,8 @@ command, where `this-command' is nil."
                   (propertize (format "“%s”" (cursed-gotchi--speech stage mood))
                               'face '(:slant italic))
                   "\n\n")
+          (when cursed-gotchi--duck-line
+            (cursed-gotchi--draw-duck-line width))
           ;; Stats
           (let* ((next (cursed-gotchi--xp-for-level (min 10 (1+ level))))
                  (prev (cursed-gotchi--xp-for-level level))
@@ -806,7 +851,8 @@ command, where `this-command' is nil."
                            (cursed-gotchi--get :hjkl) (cursed-gotchi--get :betrayals))
                    'face '(:foreground "#8b8ba7")))
           (insert (propertize
-                   "\n  p pet · hjkl play · r rename · v preview · q hide\n"
+                   (format "\n  p pet · t talk · hjkl play · r rename · v preview · q hide\n  D duck mode: %s\n"
+                           (if (cursed-gotchi--get :duck) "on" "off"))
                    'face '(:foreground "#5b5675"))))
         (goto-char (point-max))
         (when win
@@ -861,6 +907,8 @@ command, where `this-command' is nil."
     (define-key map "r" #'cursed-gotchi-rename)
     (define-key map "v" #'cursed-gotchi-preview)
     (define-key map "d" #'cursed-gotchi-domain-expansion)
+    (define-key map "t" #'cursed-gotchi-duck-talk)
+    (define-key map "D" #'cursed-gotchi-duck-toggle)
     (define-key map "q" #'quit-window)
     (define-key map "?" #'describe-mode)
     (dolist (k '("h" "j" "k" "l"))
@@ -904,6 +952,281 @@ command, where `this-command' is nil."
     (cursed-gotchi--render)
     (cursed-gotchi--start-animation)
     buf))
+
+;;;; Rubber duck
+
+(defconst cursed-gotchi--duck-servers '("claude" "copilot" "personalserver"))
+
+(defconst cursed-gotchi--duck-offline-questions
+  '("What did you expect %s to do, in one sentence?"
+    "What does %s actually do instead?"
+    "Which line in %s is the first one you're not sure about?"
+    "What's the smallest input that makes %s go wrong?"
+    "What changed since %s last worked?"
+    "Explain %s to me line by line. Where do you hesitate?"
+    "What does the caller of %s assume that might not be true?"
+    "If %s were correct, what else would have to be true?")
+  "Questions the duck asks when nothing is sent anywhere.")
+
+(defun cursed-gotchi--duck-system-prompt ()
+  (format "You are %s, a small cursed-spirit pet acting as a rubber duck for a \
+programmer who is stuck. Ask exactly ONE short question (under 30 words) that \
+helps them find the problem in their code themselves. Never give the answer, \
+never write or fix code, never explain at length. Plain text, no Markdown."
+          (cursed-gotchi--get :name)))
+
+(defun cursed-gotchi--duck-command (server)
+  (list cursed-gotchi-duck-python
+        (expand-file-name "ai_backends.py" cursed-gotchi--dir)
+        server))
+
+(defun cursed-gotchi--duck-source-buffer ()
+  "The code buffer to talk about (not the pet window itself)."
+  (let ((buf (current-buffer)))
+    (if (not (derived-mode-p 'cursed-gotchi-view-mode))
+        buf
+      (let ((win (get-mru-window nil nil t)))
+        (if (and win (not (eq (window-buffer win) buf)))
+            (window-buffer win)
+          (other-buffer buf t))))))
+
+(defun cursed-gotchi--duck-label ()
+  "Name of the function at point, or the line number."
+  (let ((name (or (ignore-errors (require 'which-func) (which-function))
+                  (ignore-errors (add-log-current-defun)))))
+    (if (and name (not (string-empty-p name)))
+        (format "`%s'" name)
+      (format "line %d" (line-number-at-pos)))))
+
+(defun cursed-gotchi--duck-code (buf)
+  "Plist describing the code at point in BUF: :label :file :mode :code :lines."
+  (with-current-buffer buf
+    (save-excursion
+      (let ((pt (point)) beg end)
+        (ignore-errors
+          (let ((e (progn (end-of-defun) (point)))
+                (b (progn (beginning-of-defun) (point))))
+            (when (and (<= b pt) (<= pt e) (< b e))
+              (setq beg b end e))))
+        (goto-char pt)
+        (when (or (null beg) (> (count-lines beg end) 150))
+          (setq beg (line-beginning-position -29)
+                end (line-end-position 31)))
+        (list :label (cursed-gotchi--duck-label)
+              :file (buffer-name)
+              :dir default-directory
+              :mode (symbol-name major-mode)
+              :code (buffer-substring-no-properties beg end)
+              :lines (count-lines beg end))))))
+
+(defun cursed-gotchi--duck-say (text)
+  "Show TEXT as the duck's line in the pet window."
+  (setq cursed-gotchi--duck-line text)
+  (cursed-gotchi--refresh))
+
+(defun cursed-gotchi--wrap (text width)
+  "TEXT broken into lines of at most WIDTH columns."
+  (let ((lines nil) (line ""))
+    (dolist (word (split-string text "[ \t\n]+" t))
+      (if (and (> (length line) 0) (> (+ (length line) 1 (length word)) width))
+          (progn (push line lines) (setq line word))
+        (setq line (if (string-empty-p line) word (concat line " " word)))))
+    (unless (string-empty-p line) (push line lines))
+    (nreverse lines)))
+
+(defun cursed-gotchi--draw-duck-line (width)
+  (let ((chat cursed-gotchi--duck-chat))
+    (insert "  " (propertize
+                  (cond ((null chat) "rubber duck")
+                        ((plist-get chat :offline) "rubber duck · offline, nothing sent")
+                        (t (format "rubber duck · %s" (plist-get chat :server))))
+                  'face '(:foreground "#fbbf24" :weight bold))
+            "\n")
+    (dolist (line (cursed-gotchi--wrap cursed-gotchi--duck-line (max 20 (- width 6))))
+      (insert "  " (propertize "│ " 'face '(:foreground "#fbbf24")) line "\n"))
+    (insert "\n")))
+
+(defun cursed-gotchi--duck-maybe-nudge (now)
+  "Offer to talk when duck mode is on and the user hasn't saved in a while."
+  (when (and (cursed-gotchi--get :duck)
+             (not cursed-gotchi--duck-chat)
+             (> (- now cursed-gotchi--last-save) cursed-gotchi-duck-after)
+             (> (- now cursed-gotchi--duck-last-nudge) cursed-gotchi-duck-after))
+    (let ((buf (window-buffer (selected-window)))
+          (idle (current-idle-time)))
+      (when (and (buffer-file-name buf) (buffer-modified-p buf)
+                 (or (null idle) (< (float-time idle) 120)))
+        (setq cursed-gotchi--duck-last-nudge now)
+        (let ((label (with-current-buffer buf (cursed-gotchi--duck-label))))
+          (cursed-gotchi--duck-say
+           (format "No save in %d min. Stuck in %s? %s to talk it through."
+                   (/ cursed-gotchi-duck-after 60) label cursed-gotchi-duck-key-hint))
+          (cursed-gotchi--chat "%s: stuck in %s?  %s to talk it through."
+                               (cursed-gotchi--get :name) label cursed-gotchi-duck-key-hint)
+          (cursed-gotchi--display nil))))))
+
+(defun cursed-gotchi--duck-offline-question ()
+  (let* ((chat cursed-gotchi--duck-chat)
+         (n (plist-get chat :asked))
+         (qs cursed-gotchi--duck-offline-questions))
+    (setq cursed-gotchi--duck-chat (plist-put chat :asked (1+ n)))
+    (format (nth (% n (length qs)) qs) (plist-get chat :label))))
+
+(defun cursed-gotchi--duck-send ()
+  "Ask the chosen server for the duck's next question (asynchronously)."
+  (let* ((chat cursed-gotchi--duck-chat)
+         (server (plist-get chat :server))
+         (request (json-encode
+                   `((system . ,(cursed-gotchi--duck-system-prompt))
+                     (messages . ,(vconcat
+                                   (mapcar (lambda (m) `((role . ,(car m))
+                                                         (content . ,(cdr m))))
+                                           (plist-get chat :messages))))
+                     (effort . ,cursed-gotchi-duck-effort))))
+         (out (generate-new-buffer " *cursed-gotchi-duck*"))
+         (err (generate-new-buffer " *cursed-gotchi-duck-err*"))
+         (default-directory (let ((d (plist-get chat :dir)))
+                              (if (and d (file-directory-p d) (not (file-remote-p d)))
+                                  d
+                                (expand-file-name "~/"))))
+         (proc (make-process
+                :name "cursed-gotchi-duck"
+                :buffer out
+                :stderr err
+                :command (funcall cursed-gotchi--duck-command-function server)
+                :connection-type 'pipe
+                :noquery t
+                :sentinel
+                (lambda (p _event)
+                  (when (memq (process-status p) '(exit signal))
+                    ;; Give the stderr pipe a moment to drain.
+                    (run-at-time 0.1 nil #'cursed-gotchi--duck-finished p out err))))))
+    (setq cursed-gotchi--duck-chat (plist-put chat :proc proc))
+    (process-send-string proc request)
+    (process-send-eof proc)
+    (cursed-gotchi--duck-say (format "%s is thinking (%s)…"
+                                     (cursed-gotchi--get :name) server))))
+
+(defun cursed-gotchi--duck-finished (proc out err)
+  (let ((ok (and (eq (process-status proc) 'exit) (zerop (process-exit-status proc))))
+        (reply (with-current-buffer out (string-trim (buffer-string))))
+        (problem (with-current-buffer err (string-trim (buffer-string)))))
+    (kill-buffer out)
+    (kill-buffer err)
+    (let ((chat cursed-gotchi--duck-chat))
+      (when (and chat (eq (plist-get chat :proc) proc))
+        (setq cursed-gotchi--duck-chat (plist-put chat :proc nil))
+        (if (and ok (not (string-empty-p reply)))
+            (progn
+              (setq cursed-gotchi--duck-chat
+                    (plist-put cursed-gotchi--duck-chat :messages
+                               (append (plist-get chat :messages)
+                                       (list (cons "assistant" reply)))))
+              (cursed-gotchi--duck-question reply))
+          (let ((why (if (string-empty-p problem) "no answer" problem)))
+            (setq cursed-gotchi--duck-chat nil)
+            (cursed-gotchi--duck-say (format "Couldn't reach %s: %s"
+                                             (plist-get chat :server) why))
+            (message "cursed-gotchi duck: %s failed: %s" (plist-get chat :server) why)))))))
+
+(defun cursed-gotchi--duck-question (question)
+  "Show QUESTION and, unless the user is busy in the minibuffer, ask for a reply."
+  (cursed-gotchi--duck-say question)
+  (cursed-gotchi--set :mood (cursed-gotchi--clamp (+ (cursed-gotchi--get :mood) 2)))
+  (cursed-gotchi--display nil)
+  (if (active-minibuffer-window)
+      (message "%s asked you something.  %s to answer."
+               (cursed-gotchi--get :name) cursed-gotchi-duck-key-hint)
+    (run-at-time 0 nil #'cursed-gotchi--duck-read-reply)))
+
+(defun cursed-gotchi--duck-read-reply ()
+  "Read the user's answer to the duck's last question and continue."
+  (let ((chat cursed-gotchi--duck-chat))
+    (when (and chat (not (plist-get chat :proc)))
+      (let ((answer (string-trim
+                     (read-string (format "%s: %s\nYou (RET alone ends the chat): "
+                                          (cursed-gotchi--get :name)
+                                          cursed-gotchi--duck-line)))))
+        (cond
+         ((string-empty-p answer)
+          (cursed-gotchi-duck-stop)
+          (cursed-gotchi--duck-say "Good luck. Save when it works (I'm hungry)."))
+         ((plist-get chat :offline)
+          (cursed-gotchi--duck-question (cursed-gotchi--duck-offline-question)))
+         (t
+          (setq cursed-gotchi--duck-chat
+                (plist-put chat :messages
+                           (append (plist-get chat :messages)
+                                   (list (cons "user" answer)))))
+          (cursed-gotchi--duck-send)))))))
+
+(defun cursed-gotchi--duck-opening (code note)
+  (format "I'm stuck in %s in %s (%s). The code:\n\n```\n%s\n```\n\nWhat's going wrong, in my words: %s"
+          (plist-get code :label) (plist-get code :file) (plist-get code :mode)
+          (plist-get code :code)
+          (if (string-empty-p note) "(I didn't say)" note)))
+
+(defun cursed-gotchi-duck-toggle ()
+  "Turn rubber-duck mode on or off (it is off until you opt in)."
+  (interactive)
+  (cursed-gotchi--ensure-state)
+  (cursed-gotchi--set :duck (not (cursed-gotchi--get :duck)))
+  (cursed-gotchi--save)
+  (unless (cursed-gotchi--get :duck) (cursed-gotchi-duck-stop))
+  (message (if (cursed-gotchi--get :duck)
+               "Rubber-duck mode on: %s offers to talk after %d min without saving. Nothing is sent without asking."
+             "Rubber-duck mode off.%s%s")
+           (if (cursed-gotchi--get :duck) (cursed-gotchi--get :name) "")
+           (if (cursed-gotchi--get :duck) (/ cursed-gotchi-duck-after 60) ""))
+  (cursed-gotchi--refresh))
+
+(defun cursed-gotchi-duck-stop ()
+  "End the rubber-duck chat."
+  (interactive)
+  (let ((proc (plist-get cursed-gotchi--duck-chat :proc)))
+    (setq cursed-gotchi--duck-chat nil)
+    (when (process-live-p proc) (delete-process proc))))
+
+(defun cursed-gotchi-duck-talk ()
+  "Talk through the function at point with the pet as a rubber duck.
+Asks before sending anything, and which AI server to use."
+  (interactive)
+  (cursed-gotchi--ensure-state)
+  (let ((name (cursed-gotchi--get :name)))
+    (unless (cursed-gotchi--get :duck)
+      (unless (y-or-n-p (format "Rubber-duck mode is off. Let %s be your rubber duck? " name))
+        (user-error "Rubber-duck mode stays off"))
+      (cursed-gotchi--set :duck t)
+      (cursed-gotchi--save))
+    (cond
+     ((and cursed-gotchi--duck-chat (plist-get cursed-gotchi--duck-chat :proc))
+      (message "%s is still thinking…" name))
+     (cursed-gotchi--duck-chat
+      (cursed-gotchi--duck-read-reply))
+     (t
+      (let* ((code (cursed-gotchi--duck-code (cursed-gotchi--duck-source-buffer)))
+             (send (y-or-n-p (format "Send %s (%d lines of %s) to an AI server? "
+                                     (plist-get code :label) (plist-get code :lines)
+                                     (plist-get code :file)))))
+        (setq cursed-gotchi--duck-last-nudge (float-time))
+        (if (not send)
+            (progn
+              (setq cursed-gotchi--duck-chat
+                    (list :offline t :asked 0 :label (plist-get code :label)))
+              (cursed-gotchi--duck-question (cursed-gotchi--duck-offline-question)))
+          (let* ((default (or (cursed-gotchi--get :duck-server) "claude"))
+                 (server (completing-read
+                          (format "Which AI server? (claude, copilot, personalserver) [%s]: "
+                                  default)
+                          cursed-gotchi--duck-servers nil t nil nil default))
+                 (note (string-trim (read-string "What's going wrong? (optional) "))))
+            (cursed-gotchi--set :duck-server server)
+            (setq cursed-gotchi--duck-chat
+                  (list :server server :label (plist-get code :label)
+                        :dir (plist-get code :dir)
+                        :messages (list (cons "user" (cursed-gotchi--duck-opening code note)))))
+            (cursed-gotchi--display nil)
+            (cursed-gotchi--duck-send))))))))
 
 ;;;; Commands
 
@@ -1025,6 +1348,7 @@ command, where `this-command' is nil."
       (cancel-timer cursed-gotchi--tick-timer))
     (setq cursed-gotchi--tick-timer nil)
     (cursed-gotchi--stop-animation)
+    (cursed-gotchi-duck-stop)
     (setq global-mode-string
           (delq 'cursed-gotchi--mode-line-string global-mode-string))
     (cursed-gotchi--save)

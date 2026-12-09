@@ -714,7 +714,8 @@ before packages are loaded."
         (cursed-gotchi-mode 1)
         (spacemacs/set-leader-keys
           "og" #'cursed-gotchi          ; SPC o g  show / hide the pet
-          "oG" #'cursed-gotchi-status)))) ; SPC o G  vitals in the echo area
+          "oG" #'cursed-gotchi-status     ; SPC o G  vitals in the echo area
+          "ot" #'cursed-gotchi-duck-talk)))) ; SPC o t  rubber duck (asks before sending)
   )
 
 

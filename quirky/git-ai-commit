@@ -4,11 +4,12 @@
     git commit -m "why I did this" --ai          (needs quirky/ai-commit.zsh)
     git ai-commit [git commit args] [-m note]    (direct)
 
-Claude (through the `claude` CLI and your Claude Code login) reads what is
-about to be committed and writes a message covering what changed, why, the
-state of testing, and whether the change is stable, experimental or a work
-in progress.  It is shown in the terminal; nothing is committed until you
-answer y.
+An AI reads what is about to be committed and writes a message covering
+what changed, why, the state of testing, and whether the change is stable,
+experimental or a work in progress.  Before anything leaves the machine it
+asks two questions: send this data to a server? (y/n) and which server?
+(claude, copilot or personalserver; see ai_backends.py).  The message is
+shown in the terminal; nothing is committed until you answer y.
 
 The -m text is not the message: it is your note to Claude about the why.
 Every other argument (-a, --amend, -s, --no-verify, --trailer, paths, ...)
@@ -18,8 +19,9 @@ Per-repo settings (git config):
     aicommit.testCommand   run before writing the message; its result goes in
                            the Testing section (e.g. "make -C quirky test").
                            Without it the message says tests were not run.
-    aicommit.model         default: claude-opus-5-5
-    aicommit.effort        low | medium | high | xhigh | max (default: medium)
+    aicommit.model         Claude model (default claude-opus-5-5)
+    aicommit.effort        Claude effort: low ... max (default medium)
+    Server settings (copilot model, personal server URL) are in ai_backends.py.
 
 Environment: AICOMMIT_SKIP_TESTS=1 skips the test command once;
 AICOMMIT_CLAUDE overrides the path of the `claude` executable.
@@ -31,14 +33,15 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 
-DEFAULT_MODEL = "claude-opus-5-5"
-DEFAULT_EFFORT = "medium"
-DIFF_BUDGET = 200_000        # characters of patch text; bigger patches go as stats only
+# ai_backends.py sits next to this file (which may be reached via a symlink).
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ai_backends  # noqa: E402
+
+DIFF_BUDGET = 200_000        # default characters of patch text; the rest go as stats only
 TEST_TAIL_LINES = 60
 MESSAGE_FILE = "AI_COMMIT_EDITMSG"
 
@@ -319,28 +322,39 @@ def show(message, header):
     print(paint("35", "─" * width))
 
 
-# ---------------------------------------------------------------- Claude
+# ---------------------------------------------------------------- AI
 
-def generate(prompt, model, effort):
-    exe = os.environ.get("AICOMMIT_CLAUDE") or shutil.which("claude")
-    if not exe:
-        raise Abort("the `claude` CLI is not on PATH (it writes the message)")
-    cmd = [exe, "-p", "--model", model, "--effort", effort,
-           "--tools", "", "--system-prompt", SYSTEM_PROMPT,
-           "--no-session-persistence", "--setting-sources", "",
-           "--output-format", "text"]
-    with tempfile.TemporaryDirectory() as tmp, \
-            Spinner(f"Claude ({model}) is writing the commit message"):
-        # Run outside the repo so no project CLAUDE.md is pulled in.
+def generate(prompt, server, model=None, effort=None):
+    with Spinner(f"{server} is writing the commit message"):
         try:
-            r = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
-                               errors="replace", cwd=tmp, timeout=900)
-        except subprocess.TimeoutExpired:
-            raise Abort("claude did not answer within 15 minutes")
-    if r.returncode != 0 or not r.stdout.strip():
-        detail = (r.stderr or r.stdout).strip() or f"exit code {r.returncode}"
-        raise Abort(f"claude failed: {detail}")
-    return clean(r.stdout)
+            text = ai_backends.ask(server, SYSTEM_PROMPT,
+                                   [{"role": "user", "content": prompt}],
+                                   model=model, effort=effort)
+        except ai_backends.BackendError as e:
+            raise Abort(f"{server}: {e}")
+    return clean(text)
+
+
+def consent(ctx):
+    """Ask before anything is sent, then which server.  None = declined."""
+    n_files = len(ctx["paths"])
+    size_kb = len(ctx["full_patch"].encode()) / 1024
+    what = (f"{n_files} file(s), {size_kb:.0f} KB of diff, the branch name, recent "
+            f"commit subjects" + (" and test output" if ctx["test_cmd"] else ""))
+    answer = ask(paint("1", f"Send {what} to an AI server? ") + "(y/n) › ")
+    if answer is None:
+        raise Abort("No terminal to ask from; nothing sent, nothing committed.")
+    if answer.lower() not in ("y", "yes"):
+        return None
+    while True:
+        answer = ask(paint("1", "Which AI server? ")
+                     + "(claude, copilot, personalserver) › ")
+        if answer is None or answer.lower() in ("n", "no", "q", "quit"):
+            return None
+        server = ai_backends.choose(answer)
+        if server:
+            print(paint("2", f"• sending to {ai_backends.describe(server)}"))
+            return server
 
 
 def clean(text):
@@ -405,22 +419,9 @@ def collect(plan):
                 if git("status", "--porcelain").strip() else "The working tree is clean.")
         raise Abort(f"Nothing to commit. {hint}")
     name_status = git("diff", *flags, "--name-status", *spec)
-    kept, omitted = budget_patch(patch)
-
     test_cmd = git_config("aicommit.testCommand")
-    if test_cmd and not os.environ.get("AICOMMIT_SKIP_TESTS"):
-        tests = run_tests(test_cmd, toplevel)
-    elif test_cmd:
-        tests = (f"A test command is configured ({test_cmd}) but was skipped for "
-                 "this commit (AICOMMIT_SKIP_TESTS). No tests were run.")
-    else:
-        tests = ("No test command is configured for this repository, so no tests "
-                 "were run at commit time.")
-
-    if omitted:
-        print(paint("33", f"• {len(omitted)} large file patch(es) sent as stats only: "
-                    + ", ".join(p for p, _ in omitted[:5])
-                    + (" …" if len(omitted) > 5 else "")))
+    if test_cmd and os.environ.get("AICOMMIT_SKIP_TESTS"):
+        test_cmd = None
     paths = [line.split("\t")[-1] for line in name_status.splitlines() if "\t" in line]
     branch = git("branch", "--show-current", check=False).strip() or "(detached HEAD)"
     return {
@@ -432,11 +433,31 @@ def collect(plan):
         "recent": git("log", "-8", "--format=%s", check=False),
         "name_status": name_status,
         "stat": git("diff", *flags, "--stat=100", "--summary", *spec),
+        "paths": paths,
         "test_files": [p for p in paths if TEST_FILE.search(p)],
-        "tests": tests,
-        "omitted": omitted,
-        "patch": kept,
+        "test_cmd": test_cmd,
+        "toplevel": toplevel,
+        "full_patch": patch,
     }
+
+
+def prepare(ctx, server):
+    """Run tests and fit the diff to the chosen server (after consent)."""
+    configured = git_config("aicommit.testCommand")
+    if ctx["test_cmd"]:
+        ctx["tests"] = run_tests(ctx["test_cmd"], ctx["toplevel"])
+    elif configured:
+        ctx["tests"] = (f"A test command is configured ({configured}) but was skipped "
+                        "for this commit (AICOMMIT_SKIP_TESTS). No tests were run.")
+    else:
+        ctx["tests"] = ("No test command is configured for this repository, so no "
+                        "tests were run at commit time.")
+    ctx["patch"], ctx["omitted"] = budget_patch(ctx["full_patch"],
+                                                ai_backends.text_budget(server))
+    if ctx["omitted"]:
+        names = [p for p, _ in ctx["omitted"]]
+        print(paint("33", f"• {len(names)} large file patch(es) sent as stats only: "
+                    + ", ".join(names[:5]) + (" …" if len(names) > 5 else "")))
 
 
 def edit(path):
@@ -448,17 +469,24 @@ def main(argv):
     plan = parse_args(argv)
     if plan.conflicts:
         raise Abort(f"--ai writes the message itself; drop {', '.join(plan.conflicts)}", 2)
-    model = git_config("aicommit.model") or DEFAULT_MODEL
-    effort = git_config("aicommit.effort") or DEFAULT_EFFORT
     ctx = collect(plan)
     msg_path = os.path.join(git("rev-parse", "--absolute-git-dir").strip(), MESSAGE_FILE)
+    server = consent(ctx)
+    if not server:
+        print("Nothing sent, nothing committed.")
+        return 1
+    model = effort = None
+    if server == "claude":
+        model = git_config("aicommit.model")
+        effort = git_config("aicommit.effort")
+    prepare(ctx, server)
 
     start = time.monotonic()
-    message = generate(build_prompt(ctx), model, effort)
+    message = generate(build_prompt(ctx), server, model, effort)
     while True:
         with open(msg_path, "w") as f:
             f.write(message)
-        show(message, f"AI commit message · {model} · {time.monotonic() - start:.0f}s")
+        show(message, f"AI commit message · {server} · {time.monotonic() - start:.0f}s")
         if plan.passthrough:
             print(paint("2", "  git commit " + " ".join(plan.passthrough)))
         answer = ask(paint("1", "Commit with this message? ")
@@ -477,7 +505,7 @@ def main(argv):
         if answer in ("r", "regenerate"):
             ctx["steer"] = ask("Anything to steer it? (Enter to skip) › ") or ""
             start = time.monotonic()
-            message = generate(build_prompt(ctx), model, effort)
+            message = generate(build_prompt(ctx), server, model, effort)
             continue
         if answer in ("n", "no", "q", "quit"):
             print(f"Nothing committed. The message is saved; to use it later:\n"
