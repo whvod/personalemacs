@@ -747,6 +747,101 @@ before packages are loaded."
   ;; to Claude instead of Vim. If you hit ESC and land in normal state,
   ;; press `i' to give the keyboard back to Claude.
   (evil-set-initial-state 'eat-mode 'insert)
+
+  ;; ---- Copy / paste in the Claude terminal -------------------------------
+  ;; Insert state:  C-y, C-S-v, S-insert  paste into Claude
+  ;; Anywhere:      right-click           pastes into Claude
+  ;; Normal state (ESC): the terminal turns into plain read-only text, so
+  ;;   v / V + motions + y   copy like Vim (goes to the system clipboard)
+  ;;   p / P                 paste into Claude and go back to insert state
+  ;;   i / a                 give the keyboard back to Claude
+  ;; Same keys in every Emacs terminal: Claude (eat) and SPC ' (ansi-term).
+  (defun my/eat-paste ()
+    "Send the clipboard (latest kill) to the terminal as a real paste."
+    (interactive)
+    (cond ((bound-and-true-p eat-terminal) (eat-yank))
+          ((derived-mode-p 'term-mode)
+           (term-send-raw-string (current-kill 0))))
+    (unless (evil-insert-state-p) (evil-insert-state)))
+
+  (defun my/eat-mouse-paste (event)
+    "Right-click: focus the clicked terminal window and paste into it."
+    (interactive "e")
+    (select-window (posn-window (event-start event)))
+    (my/eat-paste))
+
+  (defun my/eat-follow-evil-state ()
+    "Normal/visual state = read-only text you can yank from; insert = Claude."
+    (when (and (derived-mode-p 'eat-mode) (bound-and-true-p eat-terminal))
+      (if (evil-insert-state-p)
+          (unless (bound-and-true-p eat--semi-char-mode) (eat-semi-char-mode))
+        (when (bound-and-true-p eat--semi-char-mode) (eat-emacs-mode)))))
+  (add-hook 'evil-insert-state-entry-hook #'my/eat-follow-evil-state)
+  (add-hook 'evil-normal-state-entry-hook #'my/eat-follow-evil-state)
+
+  (with-eval-after-load 'eat
+    (evil-define-key '(insert normal visual) eat-mode-map
+      [down-mouse-3] #'ignore
+      [mouse-3]      #'my/eat-mouse-paste)
+    (evil-define-key 'insert eat-mode-map
+      (kbd "C-y")       #'my/eat-paste
+      (kbd "C-S-v")     #'my/eat-paste
+      (kbd "<S-insert>") #'my/eat-paste)
+    (evil-define-key 'normal eat-mode-map
+      "p" #'my/eat-paste
+      "P" #'my/eat-paste))
+  (with-eval-after-load 'term
+    (evil-define-key '(insert normal visual) term-raw-map
+      [down-mouse-3] #'ignore
+      [mouse-3]      #'my/eat-mouse-paste)
+    (evil-define-key 'insert term-raw-map
+      (kbd "C-y")        #'my/eat-paste
+      (kbd "C-S-v")      #'my/eat-paste
+      (kbd "<S-insert>") #'my/eat-paste)
+    (evil-define-key 'normal term-raw-map
+      "p" #'my/eat-paste
+      "P" #'my/eat-paste))
+
+  ;; Right-click in ordinary buffers opens a menu with Cut / Copy / Paste.
+  (context-menu-mode 1)
+
+  ;; ---- Clipboard history file -------------------------------------------
+  ;; Everything you copy in Emacs (y, M-w, ...) and anything copied in other
+  ;; apps that you paste into Emacs is appended to ~/clipboard-history.txt
+  ;; (private, mode 600). Deletions (x, dd, cw...) are not logged, and
+  ;; anything that looks like an API key / token / private key is skipped.
+  (setq save-interprogram-paste-before-kill t
+        kill-ring-max 500)
+  (defvar my/clip-log-file (expand-file-name "~/clipboard-history.txt"))
+  (defvar my/clip-secret-regexp
+    (concat "sk-[A-Za-z0-9_-]\\{16,\\}"            ; Anthropic / OpenAI
+            "\\|gh[pousr]_[A-Za-z0-9]\\{20,\\}"    ; GitHub
+            "\\|github_pat_"
+            "\\|AKIA[0-9A-Z]\\{16\\}"              ; AWS
+            "\\|AIza[0-9A-Za-z_-]\\{30,\\}"        ; Google
+            "\\|xox[abprs]-"                       ; Slack
+            "\\|-----BEGIN [A-Z ]*PRIVATE KEY"))
+  (defvar my/clip-last-logged nil)
+  (defun my/clip-log (string &rest _)
+    (let ((cmd (and (symbolp this-command) this-command)))
+      (when (and (stringp string)
+                 (> (length (string-trim string)) 1)
+                 (< (length string) 200000)
+                 (not (equal string my/clip-last-logged))
+                 (not (string-match-p my/clip-secret-regexp string))
+                 (not (and cmd (string-match-p
+                                "delete\\|change\\|substitute\\|backward-kill\\|\\`kill-\\(line\\|word\\|region\\|whole\\|sexp\\)"
+                                (symbol-name cmd)))))
+        (setq my/clip-last-logged string)
+        (ignore-errors
+          (with-file-modes #o600
+            (write-region
+             (format "----- %s -----\n%s\n\n"
+                     (format-time-string "%Y-%m-%d %H:%M:%S")
+                     (substring-no-properties string))
+             nil my/clip-log-file 'append 'silent))))))
+  (advice-add 'kill-new :after #'my/clip-log)
+
   (spacemacs/set-leader-keys
     "acc" #'claude-code-ide
     "act" #'claude-code-ide-toggle
