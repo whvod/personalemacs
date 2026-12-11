@@ -37,3 +37,10 @@ What's not finished:
 - The to-do list still has the rubber duck marked as "todo", and has a new item 04 that someone else added, which I left alone.
 - No unit tests yet for ai_backends.py on its own. It's only tested through the two tools.
 | todo |
+
+
+
+# enable ctrl-r for searching on on ansi term
+# enable set -o vi in asni-term
+# copying frmo ans-term not working
+# boot up emacs with ansi-term, on the bottom, home on the top, and the window should e bsnapped the left side of screen on boot up
