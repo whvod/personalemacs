@@ -779,6 +779,32 @@ before packages are loaded."
   (add-hook 'evil-insert-state-entry-hook #'my/eat-follow-evil-state)
   (add-hook 'evil-normal-state-entry-hook #'my/eat-follow-evil-state)
 
+  ;; ---- j / k in Claude's menus ------------------------------------------
+  ;; When Claude shows a pick-a-choice menu (the trust-folder prompt,
+  ;; permission questions...), j / k move down / up like the arrow keys.
+  ;; Everywhere else, e.g. typing in the chat box, they are plain letters.
+  ;; A menu is recognised by its footer ("enter to confirm · esc to cancel").
+  (defun my/claude-menu-p ()
+    "Non-nil when the Claude terminal is showing a pick-a-choice menu."
+    (and (bound-and-true-p eat-terminal)
+         (save-excursion
+           (goto-char (point-max))
+           (skip-chars-backward " \t\n")
+           (let ((end (point))
+                 (case-fold-search t))
+             (forward-line -2)
+             (re-search-forward
+              "enter to \\(?:confirm\\|select\\|continue\\)\\|esc to \\(?:cancel\\|exit\\)"
+              end t)))))
+  (defun my/eat-menu-down ()
+    "In a Claude menu move down; otherwise type the key."
+    (interactive)
+    (eat-self-input 1 (if (my/claude-menu-p) 'down last-command-event)))
+  (defun my/eat-menu-up ()
+    "In a Claude menu move up; otherwise type the key."
+    (interactive)
+    (eat-self-input 1 (if (my/claude-menu-p) 'up last-command-event)))
+
   (with-eval-after-load 'eat
     (evil-define-key '(insert normal visual) eat-mode-map
       [down-mouse-3] #'ignore
@@ -786,7 +812,9 @@ before packages are loaded."
     (evil-define-key 'insert eat-mode-map
       (kbd "C-y")       #'my/eat-paste
       (kbd "C-S-v")     #'my/eat-paste
-      (kbd "<S-insert>") #'my/eat-paste)
+      (kbd "<S-insert>") #'my/eat-paste
+      "j"               #'my/eat-menu-down
+      "k"               #'my/eat-menu-up)
     (evil-define-key 'normal eat-mode-map
       "p" #'my/eat-paste
       "P" #'my/eat-paste))
