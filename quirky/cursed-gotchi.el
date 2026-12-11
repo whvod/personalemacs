@@ -94,8 +94,9 @@ While Emacs is closed the pet sleeps and loses half as much."
   :type 'number)
 
 (defcustom cursed-gotchi-arrow-exempt-modes
-  '(term-mode vterm-mode eshell-mode comint-mode)
+  '(term-mode vterm-mode eat-mode eshell-mode comint-mode)
   "Major modes (and their derivatives) where arrow keys are forgiven.
+`eat-mode' is the terminal Claude runs in, where arrows pick menu items.
 Arrow keys are always forgiven in the minibuffer."
   :type '(repeat symbol))
 

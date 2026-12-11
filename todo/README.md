@@ -37,6 +37,7 @@ What's not finished:
 - The to-do list still has the rubber duck marked as "todo", and has a new item 04 that someone else added, which I left alone.
 - No unit tests yet for ai_backends.py on its own. It's only tested through the two tools.
 | todo |
+| 07 | [j/k (up/down arrow) fix for Claude's menus doesn't work](07-claude-menu-arrows.md) — pet ignores arrows in Claude's terminal for now | todo |
 
 
 

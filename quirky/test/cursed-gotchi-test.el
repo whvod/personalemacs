@@ -121,6 +121,15 @@
         (cursed-gotchi--pre-command)))
     (should (= 0 (cursed-gotchi--get :betrayals)))))
 
+;; Claude runs in an eat terminal, where the arrows move through its menus.
+(ert-deftest cursed-gotchi-arrows-forgiven-in-claude-terminal ()
+  (cursed-gotchi-test--with-pet
+    (with-temp-buffer
+      (setq major-mode 'eat-mode)
+      (let ((last-command-event 'down) (this-command 'eat-self-input))
+        (cursed-gotchi--pre-command)))
+    (should (= 0 (cursed-gotchi--get :betrayals)))))
+
 (ert-deftest cursed-gotchi-hjkl-counts ()
   (cursed-gotchi-test--with-pet
     (with-temp-buffer
