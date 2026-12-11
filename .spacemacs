@@ -830,6 +830,62 @@ before packages are loaded."
       "p" #'my/eat-paste
       "P" #'my/eat-paste))
 
+  ;; ---- ansi-term (SPC ') acts like a real terminal -----------------------
+  ;; While typing (insert state), ESC and the usual control keys go to the
+  ;; shell, so zsh's `set -o vi', C-r history search, C-w, C-a... and vim
+  ;; work as they do in a normal terminal. Typing "fd" no longer leaves
+  ;; insert state either.
+  ;; Copying:
+  ;;   mouse drag      selects and copies to the clipboard
+  ;;   C-c C-j         Emacs copy mode: read-only text, hjkl / v / y like Vim
+  ;;   i, a, C-c C-k   back to typing in the shell
+  (defconst my/term-raw-keys
+    '("C-a" "C-b" "C-d" "C-e" "C-f" "C-j" "C-k" "C-l" "C-n" "C-o" "C-p"
+      "C-r" "C-s" "C-t" "C-u" "C-v" "C-w" "C-z")
+    "Control keys sent straight to the shell in ansi-term's insert state.
+C-c and C-x stay Emacs prefixes; C-g, C-h and C-y keep their Emacs jobs.")
+
+  (defun my/term-send-esc ()
+    "Send ESC to the shell (zsh vi mode, vim) instead of leaving insert state."
+    (interactive)
+    (term-send-raw-string "\e"))
+
+  (defun my/term-follow-evil-state ()
+    "Insert state = typing into the shell; normal state = read-only text."
+    (when (and (derived-mode-p 'term-mode)
+               (term-check-proc (current-buffer)))
+      (if (evil-insert-state-p)
+          (when (term-in-line-mode)
+            ;; Back to the prompt first, or term would send the text
+            ;; between the prompt and point to the shell as input.
+            (goto-char (process-mark (get-buffer-process (current-buffer))))
+            (term-char-mode))
+        (when (term-in-char-mode)
+          (term-line-mode)))))
+  (add-hook 'evil-insert-state-entry-hook #'my/term-follow-evil-state)
+  (add-hook 'evil-normal-state-entry-hook #'my/term-follow-evil-state)
+
+  (defun my/term-setup ()
+    "Mouse drags copy; copy mode can't edit the terminal's text."
+    (setq-local mouse-drag-copy-region t)
+    (setq-local term-line-mode-buffer-read-only t))
+  (add-hook 'term-mode-hook #'my/term-setup)
+
+  (with-eval-after-load 'evil-escape
+    (add-to-list 'evil-escape-excluded-major-modes 'term-mode))
+
+  (with-eval-after-load 'term
+    (evil-define-key 'insert term-raw-map
+      [escape]        #'my/term-send-esc
+      (kbd "C-c C-j") #'evil-normal-state)
+    (dolist (key my/term-raw-keys)
+      (evil-define-key 'insert term-raw-map (kbd key) #'term-send-raw))
+    ;; Copy mode runs with term's line-mode keymap, `term-mode-map'.
+    (evil-define-key 'normal term-mode-map
+      "p"             #'my/eat-paste
+      "P"             #'my/eat-paste
+      (kbd "C-c C-k") #'evil-insert-state))
+
   ;; Right-click in ordinary buffers opens a menu with Cut / Copy / Paste.
   (context-menu-mode 1)
 
