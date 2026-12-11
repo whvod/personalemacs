@@ -70,6 +70,7 @@ This function should only modify configuration layer settings."
      ;; spell-checking
      ;; syntax-checking
      ;; version-control
+     (llm-client :variables llm-client-enable-gptel t) ; gptel chat (SPC $ g ...)
      treemacs)
 
 
@@ -82,7 +83,11 @@ This function should only modify configuration layer settings."
    ;; `:location' property: '(your-package :location "~/path/to/your-package/")
    ;; Also include the dependencies as they will not be resolved automatically.
    dotspacemacs-additional-packages '(auctex-cont-latexmk ; continuous latexmk, errors inline
-                                      preview-auto)       ; inline math previews as you type
+                                      preview-auto        ; inline math previews as you type
+                                      eat                 ; pure-elisp terminal for Claude Code
+                                      (claude-code-ide :location
+                                                       (recipe :fetcher github
+                                                               :repo "manzaltu/claude-code-ide.el")))
 
    ;; A list of packages that cannot be updated.
    dotspacemacs-frozen-packages '()
@@ -165,7 +170,10 @@ It should only modify the values of Spacemacs settings."
    ;; directory. A string value must be a path to an image format supported
    ;; by your Emacs build.
    ;; If the value is nil then no banner is displayed. (default 'official)
-   dotspacemacs-startup-banner "~/.emacs.d/private/banners/spaceship.png"
+   ;; dotspacemacs-startup-banner "~/.emacs.d/private/banners/spaceship.png"
+   dotspacemacs-startup-banner
+   (let ((imgs (directory-files "~/.emacs.d/core/banners/img" t "\\.png\\'")))
+     (nth (random (length imgs)) imgs))
 
    ;; Scale factor controls the scaling (size) of the startup banner. Default
    ;; value is `auto' for scaling the logo automatically to fit all buffer
@@ -227,7 +235,7 @@ It should only modify the values of Spacemacs settings."
    ;; package can be defined with `:package', or a theme can be defined with
    ;; `:location' to download the theme package, refer the themes section in
    ;; DOCUMENTATION.org for the full theme specifications.
-   dotspacemacs-themes '(spacemacs-dark
+   dotspacemacs-themes '(ujelly
                          solarized-light)
 
    ;; Set the theme for the Spaceline. Supported themes are `spacemacs',
@@ -716,6 +724,51 @@ before packages are loaded."
           "og" #'cursed-gotchi          ; SPC o g  show / hide the pet
           "oG" #'cursed-gotchi-status     ; SPC o G  vitals in the echo area
           "ot" #'cursed-gotchi-duck-talk)))) ; SPC o t  rubber duck (asks before sending)
+
+  ;; Space Mono lacks box-drawing/block glyphs (U+2500-259F), used by Claude
+  ;; Code's logo and other TUI art; borrow them from DejaVu Sans Mono so they
+  ;; line up instead of falling back to some random font.
+  (set-fontset-font t '(#x2500 . #x259F) (font-spec :family "DejaVu Sans Mono"))
+
+  ;; ---- Claude Code (the CLI, inside Emacs) ------------------------------
+  ;; Runs the `claude' CLI in a side window and lets it see/edit your buffers.
+  ;; Lives under Spacemacs's "chat" menu, SPC a c:
+  ;;   SPC a c c  start / reopen Claude for this project
+  ;;   SPC a c t  show / hide the Claude window
+  ;;   SPC a c p  send a prompt from the minibuffer
+  ;;   SPC a c a  add the selected region to the prompt (@-mention)
+  ;;   SPC a c r  resume a previous conversation
+  ;;   SPC a c m  menu with everything else
+  ;;   SPC a c g  gptel chat window (see below)
+  (with-eval-after-load 'claude-code-ide
+    (setq claude-code-ide-terminal-backend 'eat)
+    (claude-code-ide-emacs-tools-setup))
+  ;; Open the Claude terminal in insert state so arrows / Enter / typing go
+  ;; to Claude instead of Vim. If you hit ESC and land in normal state,
+  ;; press `i' to give the keyboard back to Claude.
+  (evil-set-initial-state 'eat-mode 'insert)
+  (spacemacs/set-leader-keys
+    "acc" #'claude-code-ide
+    "act" #'claude-code-ide-toggle
+    "acp" #'claude-code-ide-send-prompt
+    "aca" #'claude-code-ide-insert-at-mentioned
+    "acr" #'claude-code-ide-resume
+    "acm" #'claude-code-ide-menu
+    "acg" #'gptel)
+
+  ;; ---- Claude chat window (gptel) ---------------------------------------
+  ;; SPC a c g (or SPC $ g g) opens a chat buffer; type, then C-c RET to send.
+  ;; Needs an Anthropic API key, read from $ANTHROPIC_API_KEY or ~/.authinfo:
+  ;;   machine api.anthropic.com login apikey password sk-ant-...
+  (with-eval-after-load 'gptel
+    (setq gptel-model 'claude-sonnet-5-5
+          gptel-backend
+          (gptel-make-anthropic "Claude"
+            :stream t
+            :models '(claude-sonnet-5-5 claude-opus-5-5 claude-haiku-5-5)
+            :key (lambda ()
+                   (or (getenv "ANTHROPIC_API_KEY")
+                       (gptel-api-key-from-auth-source "api.anthropic.com"))))))
   )
 
 
