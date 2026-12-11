@@ -837,8 +837,14 @@ before packages are loaded."
   ;; insert state either.
   ;; Copying:
   ;;   mouse drag      selects and copies to the clipboard
+  ;;   C-S-c           copies the selection, like Ctrl+Shift+C in a normal
+  ;;                   terminal; with nothing selected it enters copy mode
   ;;   C-c C-j         Emacs copy mode: read-only text, hjkl / v / y like Vim
   ;;   i, a, C-c C-k   back to typing in the shell
+  ;; Spacemacs menu while typing in the shell:
+  ;;   SPC SPC SPC     (three quick spaces) opens the SPC menu, e.g. then
+  ;;                   a c c to start Claude. The two spaces already sent
+  ;;                   are erased again.  M-m opens it too.
   (defconst my/term-raw-keys
     '("C-a" "C-b" "C-d" "C-e" "C-f" "C-j" "C-k" "C-l" "C-n" "C-o" "C-p"
       "C-r" "C-s" "C-t" "C-u" "C-v" "C-w" "C-z")
@@ -874,17 +880,89 @@ C-c and C-x stay Emacs prefixes; C-g, C-h and C-y keep their Emacs jobs.")
   (with-eval-after-load 'evil-escape
     (add-to-list 'evil-escape-excluded-major-modes 'term-mode))
 
+  (defun my/term-copy ()
+    "Copy the selection, like Ctrl+Shift+C in a normal terminal.
+With nothing selected, switch to copy mode (read-only text: v, y, hjkl)."
+    (interactive)
+    (if (use-region-p)
+        (let ((text (filter-buffer-substring (region-beginning) (region-end))))
+          (unless (equal text (car kill-ring)) (kill-new text))
+          (if (evil-visual-state-p) (evil-exit-visual-state) (deactivate-mark))
+          (message "Copied %d characters" (length text)))
+      (evil-normal-state)
+      (message "Copy mode: v / V to select, y to copy, i to type again")))
+
+  (defvar my/term-space-count 0 "Quick spaces typed in a row in ansi-term.")
+  (defvar my/term-space-time 0 "When the last of those spaces was typed.")
+  (defun my/term-space ()
+    "Send a space to the shell; three quick ones open the SPC menu instead."
+    (interactive)
+    (let ((now (float-time)))
+      (setq my/term-space-count (if (and (eq last-command 'my/term-space)
+                                         (< (- now my/term-space-time) 0.4))
+                                    (1+ my/term-space-count)
+                                  1)
+            my/term-space-time now)
+      (if (< my/term-space-count 3)
+          (term-send-raw-string " ")
+        (setq my/term-space-count 0)
+        (term-send-raw-string "\177\177")  ; erase the two spaces already sent
+        (setq unread-command-events
+              (listify-key-sequence (kbd dotspacemacs-emacs-leader-key))))))
+
   (with-eval-after-load 'term
     (evil-define-key 'insert term-raw-map
       [escape]        #'my/term-send-esc
-      (kbd "C-c C-j") #'evil-normal-state)
+      (kbd "C-c C-j") #'evil-normal-state
+      " "             #'my/term-space
+      (kbd dotspacemacs-emacs-leader-key) 'spacemacs-cmds)
     (dolist (key my/term-raw-keys)
       (evil-define-key 'insert term-raw-map (kbd key) #'term-send-raw))
+    (evil-define-key '(insert normal visual) term-raw-map
+      (kbd "C-S-c") #'my/term-copy)
     ;; Copy mode runs with term's line-mode keymap, `term-mode-map'.
+    (evil-define-key '(normal visual) term-mode-map
+      (kbd "C-S-c") #'my/term-copy)
     (evil-define-key 'normal term-mode-map
       "p"             #'my/eat-paste
       "P"             #'my/eat-paste
       (kbd "C-c C-k") #'evil-insert-state))
+  ;; Ctrl+Shift+C copies in Claude's terminal too.
+  (with-eval-after-load 'eat
+    (evil-define-key '(insert normal visual) eat-mode-map
+      (kbd "C-S-c") #'my/term-copy))
+
+  ;; ---- Startup layout -----------------------------------------------------
+  ;; When Emacs starts without files: the window fills the left half of the
+  ;; screen, the Spacemacs home buffer is on top and ansi-term (SPC ') below.
+  (defun my/snap-frame-left (&optional frame)
+    "Make FRAME fill the left half of its monitor (panels excluded)."
+    (let* ((frame (or frame (selected-frame)))
+           (area (frame-monitor-workarea frame)) ; (x y width height)
+           (outer (alist-get 'outer-size (frame-geometry frame)))
+           ;; Title bar, borders, fringes and scroll bars around the text.
+           (extra-w (- (car outer) (frame-text-width frame)))
+           (extra-h (- (cdr outer) (frame-text-height frame))))
+      (set-frame-parameter frame 'fullscreen nil)
+      (set-frame-position frame (nth 0 area) (nth 1 area))
+      (set-frame-size frame
+                      (- (/ (nth 2 area) 2) extra-w)
+                      (- (nth 3 area) extra-h)
+                      t)))
+
+  (defvar my/startup-layout-done nil
+    "Non-nil once the startup layout ran, so reloading the config skips it.")
+  (defun my/startup-layout ()
+    "Snap the frame left and open ansi-term under the Spacemacs home buffer."
+    (unless my/startup-layout-done
+      (setq my/startup-layout-done t)
+      (when (and (display-graphic-p)
+                 (one-window-p)
+                 (equal (buffer-name) (bound-and-true-p spacemacs-buffer-name)))
+        (my/snap-frame-left)
+        (spacemacs/default-pop-shell))))
+  ;; Wait until startup is over and the home buffer is showing.
+  (run-with-idle-timer 0.5 nil #'my/startup-layout)
 
   ;; Right-click in ordinary buffers opens a menu with Cut / Copy / Paste.
   (context-menu-mode 1)

@@ -41,7 +41,12 @@ What's not finished:
 
 
 
-# enable ctrl-r for searching on on ansi term
-# enable set -o vi in asni-term
-# copying frmo ans-term not working
-# boot up emacs with ansi-term, on the bottom, home on the top, and the window should e bsnapped the left side of screen on boot up
+
+
+# copying frmo ans-term not working DONE
+# boot up emacs with ansi-term, on the bottom, home on the top, and the window should e bsnapped the left side of screen on boot up DONE
+# make claude work in asni term or, allow me to still have some emacs functinoality when im in pure ansi-term mode, for example, i love how it works not but maybe a triple space  it can pull up the space options so i can run claude DONE
+## DONE
+
+# enable ctrl-r for searching on on ansi term. DONE
+# enable set -o vi in asni-term DONE
