@@ -758,8 +758,10 @@ before packages are loaded."
 
   ;; ---- Copy / paste in the Claude terminal -------------------------------
   ;; Insert state:  C-y, C-S-v, S-insert  paste into Claude
-  ;; Anywhere:      right-click           copies the selection if there is
-;;                                       one, otherwise pastes into Claude
+  ;; Anywhere:      drag                  selects (copies nothing yet)
+  ;;                right-click           menu: Copy (if something is
+  ;;                                      selected) / Paste "preview..."
+  ;;                middle-click          does nothing (no surprise pastes)
   ;; Copy mode (C-c C-j, or C-S-c with nothing selected): the terminal
   ;; turns into plain read-only text, so
   ;;   v / V + motions + y   copy like Vim (goes to the system clipboard)
@@ -774,38 +776,56 @@ before packages are loaded."
            (term-send-raw-string (current-kill 0))))
     (unless (evil-insert-state-p) (evil-insert-state)))
 
-  ;; A mouse drag in a terminal copies at once, but Claude redraws its
-  ;; screen all the time, so the highlight is often gone by the time you
-  ;; right-click. Remember that the drag copied, so that right-click
-  ;; counts as "copy" instead of pasting the text right back into Claude.
-  (defvar my/mouse-copy-buffer nil
-    "Buffer where a mouse drag just copied text; nil after any key or click.")
-  (defun my/note-mouse-copy (&rest _)
-    (when (and (mouse-event-p last-input-event)
-               (eq (event-basic-type last-input-event) 'mouse-1))
-      (setq my/mouse-copy-buffer
-            (window-buffer (posn-window (event-start last-input-event))))))
-  (advice-add 'kill-new :after #'my/note-mouse-copy)
-  (defun my/forget-mouse-copy ()
+  ;; Claude redraws its screen all the time, so a drag's highlight is
+  ;; often gone by the time you right-click. Keep the dragged text aside
+  ;; (not on the clipboard) so the menu can still offer Copy.
+  (defvar my/mouse-selection nil
+    "(BUFFER . TEXT) of the last mouse drag in a terminal; nil after a key.")
+  (defun my/note-mouse-selection (&rest _)
+    (when (and (derived-mode-p 'eat-mode 'term-mode) (use-region-p))
+      (setq my/mouse-selection
+            (cons (current-buffer)
+                  (filter-buffer-substring (region-beginning) (region-end))))))
+  (advice-add 'mouse-set-region :after #'my/note-mouse-selection)
+  (defun my/forget-mouse-selection ()
     (unless (and (mouse-event-p last-input-event)
-                 (eq (event-basic-type last-input-event) 'mouse-3))
-      (setq my/mouse-copy-buffer nil)))
-  (add-hook 'pre-command-hook #'my/forget-mouse-copy)
+                 (memq (event-basic-type last-input-event) '(mouse-1 mouse-3)))
+      (setq my/mouse-selection nil)))
+  (add-hook 'pre-command-hook #'my/forget-mouse-selection)
 
-  (defun my/eat-mouse-paste (event)
-    "Right-click in a terminal: copy the selection, or paste if none.
-Right after a mouse drag copied text here, it only confirms the copy."
+  (defun my/clipboard-preview ()
+    "The text a paste would insert, as one short line, or nil."
+    (let ((text (or (ignore-errors (gui-get-selection 'CLIPBOARD 'UTF8_STRING))
+                    (car kill-ring))))
+      (when (and (stringp text) (not (string-empty-p text)))
+        (truncate-string-to-width
+         (replace-regexp-in-string "\n" " \u23ce " (substring-no-properties text))
+         40 nil nil "..."))))
+
+  (defun my/term-mouse-menu (event)
+    "Right-click in a terminal: a menu with Copy and Paste, nothing automatic."
     (interactive "e")
     (select-window (posn-window (event-start event)))
-    (cond ((use-region-p) (my/term-copy))
-          ((eq my/mouse-copy-buffer (current-buffer))
-           (message "Copied %d characters" (length (car kill-ring))))
-          (t (my/eat-paste)))
-    (setq my/mouse-copy-buffer nil))
+    (let* ((text (cond ((use-region-p)
+                        (filter-buffer-substring (region-beginning) (region-end)))
+                       ((eq (car my/mouse-selection) (current-buffer))
+                        (cdr my/mouse-selection))))
+           (preview (my/clipboard-preview))
+           (items (delq nil
+                        (list (if text (cons "Copy" 'copy) "Copy (nothing selected)")
+                              (if preview (cons (format "Paste  \"%s\"" preview) 'paste)
+                                "Paste (clipboard empty)"))))
+           (choice (x-popup-menu event (list "Terminal" (cons "" items)))))
+      (pcase choice
+        ('copy (unless (equal text (car kill-ring)) (kill-new text))
+               (if (evil-visual-state-p) (evil-exit-visual-state) (deactivate-mark))
+               (message "Copied %d characters" (length text)))
+        ('paste (my/eat-paste)))
+      (setq my/mouse-selection nil)))
 
-  ;; Dragging in Claude's terminal copies, like in ansi-term.
+  ;; Dragging in Claude's terminal selects, like in ansi-term.
   (defun my/eat-setup ()
-    (setq-local mouse-drag-copy-region 'non-empty)
+    (setq-local mouse-drag-copy-region nil)
     ;; Claude wraps its own lines. If Emacs wrapped a too-wide one as
     ;; well, it would take two rows and push the input box off screen.
     (setq-local truncate-lines t))
@@ -831,7 +851,7 @@ Right after a mouse drag copied text here, it only confirms the copy."
     (add-hook 'window-scroll-functions #'my/eat-keep-screen-in-view nil t))
   (add-hook 'eat-mode-hook #'my/eat-setup-scroll)
 
-  ;; Only explicit copies (y, C-S-c, right-click) reach the clipboard.
+  ;; Only explicit copies (y, C-S-c, right-click > Copy) reach the clipboard.
   ;; Programs in the terminal can't put text there themselves: Claude
   ;; copied whatever you clicked or dragged over (e.g. its "Crunched for
   ;; 18s" status line) through an escape sequence that eat obeyed.
@@ -880,7 +900,9 @@ Right after a mouse drag copied text here, it only confirms the copy."
   (with-eval-after-load 'eat
     (evil-define-key '(insert normal visual) eat-mode-map
       [down-mouse-3] #'ignore
-      [mouse-3]      #'my/eat-mouse-paste)
+      [mouse-3]      #'my/term-mouse-menu
+      [down-mouse-2] #'ignore
+      [mouse-2]      #'ignore)
     (evil-define-key 'insert eat-mode-map
       ;; Claude needs ESC (stop a reply, close /btw); Vim would eat it.
       [escape]          #'my/eat-send-esc
@@ -900,7 +922,9 @@ Right after a mouse drag copied text here, it only confirms the copy."
   (with-eval-after-load 'term
     (evil-define-key '(insert normal visual) term-raw-map
       [down-mouse-3] #'ignore
-      [mouse-3]      #'my/eat-mouse-paste)
+      [mouse-3]      #'my/term-mouse-menu
+      [down-mouse-2] #'ignore
+      [mouse-2]      #'ignore)
     (evil-define-key 'insert term-raw-map
       (kbd "C-y")        #'my/eat-paste
       (kbd "C-S-v")      #'my/eat-paste
@@ -951,8 +975,8 @@ C-c and C-x stay Emacs prefixes; C-g, C-h and C-y keep their Emacs jobs.")
   (add-hook 'evil-normal-state-entry-hook #'my/term-follow-evil-state)
 
   (defun my/term-setup ()
-    "Mouse drags copy; copy mode can't edit the terminal's text."
-    (setq-local mouse-drag-copy-region t)
+    "Mouse drags select (right-click > Copy copies); copy mode is read-only."
+    (setq-local mouse-drag-copy-region nil)
     (setq-local term-line-mode-buffer-read-only t))
   ;; Don't break long output lines with real newlines, or copied commands
   ;; and paths come out chopped into window-width lines.
@@ -1113,6 +1137,70 @@ opens the real file."
         (spacemacs/default-pop-shell))))
   ;; Wait until startup is over and the home buffer is showing.
   (run-with-idle-timer 0.5 nil #'my/startup-layout)
+
+  ;; ---- SPC q r brings Claude back ----------------------------------------
+  ;; Just before a restart (SPC q r), note every Claude running in an Emacs
+  ;; terminal: its folder and its conversation id, which Claude writes to
+  ;; ~/.claude/sessions/<pid>.json. After the restart each one is started
+  ;; again with --resume <id>, so you land back in the same conversations.
+  ;; A plain quit (SPC q q) saves nothing; a note older than 5 minutes
+  ;; (restart cancelled) is thrown away.
+  (defvar my/claude-restart-file
+    (expand-file-name "claude-restart-sessions.eld" spacemacs-cache-directory))
+
+  (defun my/claude-live-sessions ()
+    "List of (DIRECTORY SESSION-ID), one per Claude running in an Emacs terminal."
+    (delq nil
+          (mapcar
+           (lambda (proc)
+             (let ((buf (process-buffer proc))
+                   (file (format "~/.claude/sessions/%s.json" (process-id proc))))
+               (when (and (process-live-p proc) (buffer-live-p buf)
+                          (with-current-buffer buf (derived-mode-p 'eat-mode))
+                          (file-readable-p file))
+                 (let ((info (with-temp-buffer
+                               (insert-file-contents file)
+                               (ignore-errors (json-parse-buffer :object-type 'alist)))))
+                   (when (and (alist-get 'cwd info) (alist-get 'sessionId info))
+                     (list (alist-get 'cwd info) (alist-get 'sessionId info)))))))
+           (process-list))))
+
+  (defun my/claude-save-for-restart (&rest _)
+    (let ((sessions (my/claude-live-sessions)))
+      (if sessions
+          (with-temp-file my/claude-restart-file (prin1 sessions (current-buffer)))
+        (ignore-errors (delete-file my/claude-restart-file)))))
+  (advice-add 'restart-emacs :before #'my/claude-save-for-restart)
+
+  (defun my/claude-read-restart-file ()
+    "Sessions saved by the last restart, or nil. Deletes the file either way."
+    (when (file-readable-p my/claude-restart-file)
+      (let ((age (float-time
+                  (time-since (file-attribute-modification-time
+                               (file-attributes my/claude-restart-file)))))
+            (sessions (ignore-errors
+                        (with-temp-buffer
+                          (insert-file-contents my/claude-restart-file)
+                          (read (current-buffer))))))
+        (delete-file my/claude-restart-file)
+        (when (< age 300) sessions))))
+
+  (defun my/claude-resume-after-restart ()
+    (dolist (s (my/claude-read-restart-file))
+      (require 'claude-code-ide)
+      (let ((default-directory (file-name-as-directory (car s)))
+            (claude-code-ide-cli-extra-flags
+             (string-trim (concat claude-code-ide-cli-extra-flags
+                                  " --resume " (shell-quote-argument (cadr s))))))
+        ;; A second Claude in the same folder would ask for a name: auto-number.
+        (cl-letf (((symbol-function 'claude-code-ide--read-instance-name)
+                   (lambda (dir &rest _) (claude-code-ide--auto-instance-name dir))))
+          (condition-case err
+              (claude-code-ide--start-session)
+            (error (message "Couldn't bring back Claude in %s: %s"
+                            (car s) (error-message-string err))))))))
+  ;; After the startup layout (0.5 s) has put its windows in place.
+  (run-with-idle-timer 2 nil #'my/claude-resume-after-restart)
 
   ;; Right-click in ordinary buffers opens a menu with Cut / Copy / Paste.
   (context-menu-mode 1)

@@ -84,10 +84,11 @@ must be among the states of that `evil-define-key'."
 ;;; 2. Features are still there
 
 (ert-deftest st-functions-defined ()
-  (dolist (name '(my/eat-send-esc my/eat-paste my/eat-mouse-paste my/claude-menu-p
+  (dolist (name '(my/eat-send-esc my/eat-paste my/term-mouse-menu my/claude-menu-p
                   my/eat-keep-screen-in-view my/eat-setup my/term-copy my/term-send-esc
                   my/term-space my/term-here my/split-window-by-monitor
-                  my/git-view-open my/git-view-quit my/startup-layout my/clip-log))
+                  my/git-view-open my/git-view-quit my/startup-layout my/clip-log
+                  my/claude-save-for-restart my/claude-resume-after-restart))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -97,6 +98,12 @@ must be among the states of that `evil-define-key'."
   (should (eq (st-key-command 'eat-mode-map [C-home] 'insert) 'eat-self-input))
   (should (eq (st-key-command 'eat-mode-map "C-c C-j" 'insert) 'evil-normal-state))
   (should (eq (st-key-command 'eat-mode-map "j" 'insert) 'my/eat-menu-down)))
+
+(ert-deftest st-terminal-mouse ()
+  "Right-click opens the Copy/Paste menu; middle-click pastes nothing."
+  (dolist (map '(eat-mode-map term-raw-map))
+    (should (eq (st-key-command map [mouse-3] 'insert) 'my/term-mouse-menu))
+    (should (eq (st-key-command map [mouse-2] 'insert) 'ignore))))
 
 (ert-deftest st-ansi-term-keys ()
   (should (eq (st-key-command 'term-raw-map [escape] 'insert) 'my/term-send-esc))
@@ -203,5 +210,23 @@ must be among the states of that `evil-define-key'."
     (should (string-match-p my/clip-secret-regexp secret)))
   (dolist (plain '("git since yesterday" "(defun my/term-here ())" "hello world"))
     (should-not (string-match-p my/clip-secret-regexp plain))))
+
+;;; 6. SPC q r brings Claude back
+
+(defvar my/claude-restart-file)   ; dynamic, so the let below reaches the function
+
+(ert-deftest st-claude-restart-file-roundtrip ()
+  "A fresh restart note is read once; a stale one (restart cancelled) is dropped."
+  (st-load 'defun 'my/claude-read-restart-file)
+  (let ((my/claude-restart-file (make-temp-file "claude-restart" nil ".eld"))
+        (sessions '(("/home/me/proj" "70efdf00-d973-4410-ba62-5ca4f911a8da"))))
+    (with-temp-file my/claude-restart-file (prin1 sessions (current-buffer)))
+    (should (equal (my/claude-read-restart-file) sessions))
+    (should-not (file-exists-p my/claude-restart-file))
+    (should-not (my/claude-read-restart-file))
+    (with-temp-file my/claude-restart-file (prin1 sessions (current-buffer)))
+    (set-file-times my/claude-restart-file (time-subtract nil 600))
+    (should-not (my/claude-read-restart-file))
+    (should-not (file-exists-p my/claude-restart-file))))
 
 ;;; test_spacemacs.el ends here

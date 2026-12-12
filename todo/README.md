@@ -29,26 +29,43 @@ done
 
 ## Open issues
 
-- [ x] **Multiple Claude windows go half black.** With several Claude sessions open in Emacs, windows sometimes render half black: can't scroll to find the input prompt or read the text without moving or deleting windows. Fix the cause rather than adding a "quick clear" feature. *Discuss before implementing.* *Fix in, needs a check after restarting Emacs:* claude-code-ide kept a terminal's old row count when only its window's height changed (`claude-code-ide-prevent-reflow-glitch`), and its width check was shared between sessions; now turned off, so each terminal always matches its window. If Claude's output now jumps or repeats on resize, try `claude-code-ide-no-flicker t` next. *Second fix in:* a scrolled Claude window could start partway down Claude's screen (chat on top, black below); it now snaps back to the top of the screen (`my/eat-keep-screen-in-view`).
-- [ ] **Unwanted text in the clipboard.** Only copy on explicit copy commands or right-click → Copy, especially while talking to the Claude CLI. Right-clicking code from vim pasted in `crunch for 18s done 12:27` instead. *Fix in, needs a check:* Claude's terminal can no longer write to the clipboard (`eat-enable-kill-from-terminal nil`); `~/clipboard-history.txt` now logs which command copied each entry.
-- [ ] **Pasting from a bash terminal into the Claude CLI** in Emacs comes through as straight lines. *Fix in, needs a check:* ansi-term no longer hard-wraps long lines (`term-suppress-hard-newline t`, affects new output only).
-- [ ] **Can't copy from Claude to ansi-term.** Try: `C-c C-j` in Claude (copy mode), select (drag or `v`), `y` / `C-S-c` / right-click, then `C-y` in ansi-term. *Fix in, needs a check:* dragging over text in Claude did copy it, but Claude's redraws dropped the highlight, so right-click saw no selection and pasted it straight back (`iiij`). Right-click now remembers a fresh drag-copy and only confirms it.
-- [] on boot up bottom left terminal, top let should be cli. top right: file explorer that can chagne claudes location. bottom
-- [] speed up emacs, writnig in todo.md is super slow
-  right. up to you, maybe tamgatchi. ensure that the cursor starts at the filer exploer.
-  maybe the bottom right should be recent files + file explorer.
+Worked through roughly in this order: each step makes the next easier.
 
-- [] add line items to emacs readme.md
-- [] create template for .md files
-- [] if a scenario when i have two small windows and one big one. how can i toggle/switch between them so i can make oen window larger, rotating them per say
-- [] after  running /btw i cannot get back to a normal claude, cannot hit esc to leave to the btw meaning i have to restart the claude ssions. *Fix in, needs a check:* ESC in Claude's terminal used to switch Vim to normal state, so Claude never got it. In insert state ESC now goes to Claude; copy mode moved to `C-c C-j` (or `C-S-c` with nothing selected), like ansi-term.
-- [] make custom git commands
-- [] 3 way merge  + claude .. (idea)
-- [] after splitting a windo with spc w -, i ran spc - and expected a terminal to replae the window instead, the terminal is covering the whole bottom half of the screen. i have a continued preference for buffers to be shown verticall first over horiszontally when my screen is set up landscape
-- [] new git aliases should launch the output into a temporary folder in like a /tmp/ area so i can use emacs to look through it well, there should be additional formatting if we can afford it
-- [] claude is still getting things pasted in sem irandombly, i dont know if was rigt click or middle click but it was somehting that pushed in grep  command a bunch. i want to confirm a psate with right click then paste like a normal ide
-- []  getting to the top of the chat is kind of clunky, normally im used to a scroll bar or a quick vim jump, what do you suggest?. also scrolling is kind fo jumpy whe nusing the touchpad
-- [] .md files should be in a code editor format, preview of the md should be an optional thing so i can view the md, the code editor format should have heavy heavy auto suggestions that will finish things like "- []" or constantly be suggesting / prediicting what im going to write next. this will go well with the template ill eventually start doing
+### Needs a check
+
+- [ ] **Right-click in Claude / ansi-term pasted on its own; random pastes; unwanted text in the clipboard; can't copy from Claude to ansi-term.** Want: right-click asks Copy or Paste, like a normal IDE. *Fix in, needs a check after `SPC q r`:* dragging only selects; right-click opens a menu with **Copy** (greyed out if nothing is selected) and **Paste "preview of the clipboard…"**; middle-click no longer pastes in terminals (likely source of the stray `grep` text). Claude's terminal still can't write to the clipboard itself (`eat-enable-kill-from-terminal nil`), and `~/clipboard-history.txt` logs which command copied each entry.
+- [ ] **`SPC q r` should bring back the Claude sessions that were running.** *Fix in, needs a check:* before restarting, the folder and conversation id of each Claude are saved; after restart each is started again with `claude --resume <id>`. `SPC q q` saves nothing.
+- [ ] **Git aliases open their output in Emacs** from a `/tmp` folder (`git last / since / unpushed / staged / summary` → `/tmp/git-view/`, with headers and diff navigation). Done in `e284ba2`, to be tested.
+
+### Step 1: Claude terminal
+
+- [ ] Getting to the top of the chat is clunky: used to a scroll bar or a quick Vim jump. What do you suggest? Scrolling with the touchpad is also jumpy.
+
+### Step 2: speed
+
+- [ ] Speed up Emacs: writing in todo.md is super slow. (Before the .md autocomplete below, or that gets slower still.)
+
+### Step 3: windows and layout
+
+- [ ] With two small windows and one big one, toggle/rotate which one is big. (Check first: `SPC w r` rotate, `SPC w m` maximize.)
+- [ ] On boot: top left Claude CLI, bottom left terminal, top right a file explorer that can change Claude's folder, bottom right up to you (maybe tamagotchi, or recent files + file explorer). Cursor starts in the file explorer.
+
+### Step 4: one repo, setup from zero, clean docs
+
+- [ ] Combine github.com/whvod/personalemacs and github.com/whvod/home-config (redundant, can all go together); never include API keys. Create a setup folder and docs for going from a fresh Linux Mint install to exactly this setup: curl-install Claude, vim plugins, Emacs, Spacemacs, .zshrc themes, everything, plus a Python script that sets it all up. Don't miss small details that would stop the setup. Clean up the Emacs readme: there are two READMEs (one here, one level up), which is confusing. Organize the folders so it's quick to download and docs / features / issues are cleanly separated.
+- [ ] Add line items to the Emacs README.md.
+- [] issue: docs for the pet in spacemacs needs to be organized away, that is but one feature in the many things we have goin gon
+
+### Step 5: markdown workflow
+
+- [ ] Create a template for .md files.
+- [ ] .md files open in a code-editor view; preview is optional. Heavy autosuggestions: finish things like `- [ ]`, keep predicting what I'll write next. Goes with the template.
+- [ ] Turn issues/text in Emacs (like this list) into real GitHub issues, with a small popup asking whether to split a list like this one into separate issues. Needs the template first, and `gh auth login`.
+
+### Ideas
+
+- [ ] Git aliases launch an entirely new Emacs session with a nice, fully featured git view that clearly shows what's going on. Maybe a new alias: a supercharged git status/summary.
+- [ ] 3-way merge + Claude (not started).
 
 ## questions
 - are we in learn mode? would be nice to know what mode we are in at a glance in claude
@@ -76,6 +93,11 @@ Still to do:
 ## Done
 
 - [x] Copying from ansi-term
+- [x] Multiple Claude windows go half black (`91f3849`, `1c8de34`)
+- [x] Pasting from a bash terminal into Claude came through as straight lines (`term-suppress-hard-newline t`); closed for now
+- [x] ESC couldn't close `/btw` in Claude (ESC now reaches Claude; copy mode is `C-c C-j`); closed for now
+- [x] Custom git commands (`git summary / unpushed / staged / last / since`, `abd5c10`)
+- [x] `SPC '` covered the whole bottom half; terminal now opens in the current window, and landscape splits go side by side (`e284ba2`)
 - [x] Boot Emacs with ansi-term on the bottom, home on top, window snapped to the left of the screen
 - [x] Emacs functionality from inside ansi-term (e.g. pull up the SPC menu to run Claude)
 - [x] `C-r` history search in ansi-term
