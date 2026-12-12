@@ -832,7 +832,13 @@ before packages are loaded."
     (setq-local mouse-drag-copy-region nil)
     ;; Claude wraps its own lines. If Emacs wrapped a too-wide one as
     ;; well, it would take two rows and push the input box off screen.
-    (setq-local truncate-lines t))
+    (setq-local truncate-lines t)
+    ;; Claude's logo (▐▛███▜▌) is drawn with block glyphs from DejaVu Sans
+    ;; Mono, 21px tall, but Space Mono rows are 27px, so every row of the
+    ;; logo had a black stripe under it. Run the whole terminal in DejaVu
+    ;; Sans Mono (same 10px width): rows fit the blocks and the logo is
+    ;; solid. Other buffers keep Space Mono.
+    (face-remap-add-relative 'default :family "DejaVu Sans Mono"))
 
   ;; Space Mono has no box-drawing characters (─ │ ┌ ▀ █...), so Emacs
   ;; borrowed them from a proportional font, 17px wide instead of 10.

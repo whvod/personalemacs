@@ -44,7 +44,7 @@ headers and diff navigation. Done in ~e284ba2~, to be tested.
 *** TODO Getting to the top of the chat is clunky
 Used to a scroll bar or a quick Vim jump. What do you suggest? Scrolling
 with the touchpad is also jumpy. i would say a scroll bar would be nice and easy
-*** CHECK dark blue in the ansi-term is hard to read against the black background. make that blue lighter
+*** DONE dark blue in the ansi-term is hard to read against the black background. make that blue lighter
 Emacs's default terminal blue (~blue2~, #0000ee) is now #6fa8ff, bright
 blue #9cc4ff (~my/term-blue~ in =home/.spacemacs=). Applies to ansi-term,
 Claude's terminal and shell/compile output. To be tested: ~ls --color~ in
@@ -119,6 +119,8 @@ Maybe a new alias: a supercharged git status / summary.
 
 
 
+
+..* TODO make a linux backup of this thinkpad
 
 
 * Features (quirky)
