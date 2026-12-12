@@ -991,6 +991,19 @@ C-c and C-x stay Emacs prefixes; C-g, C-h and C-y keep their Emacs jobs.")
   (with-eval-after-load 'evil-escape
     (add-to-list 'evil-escape-excluded-major-modes 'term-mode))
 
+  ;; Terminal blue: Emacs's default (blue2) is near-invisible on a black
+  ;; background, and ujelly leaves it alone. ansi-term (term-color-*),
+  ;; Claude's eat (eat-term-color-*) and shell/compile output all inherit
+  ;; these two faces, so lighten them once here.
+  (defconst my/term-blue "#6fa8ff" "ANSI blue (color 4) in terminals.")
+  (defconst my/term-bright-blue "#9cc4ff" "ANSI bright blue (color 12).")
+  (with-eval-after-load 'ansi-color
+    (set-face-attribute 'ansi-color-blue nil
+                        :foreground my/term-blue :background my/term-blue)
+    (set-face-attribute 'ansi-color-bright-blue nil
+                        :foreground my/term-bright-blue
+                        :background my/term-bright-blue))
+
   (defun my/term-copy ()
     "Copy the selection, like Ctrl+Shift+C in a normal terminal.
 With nothing selected, switch to copy mode (read-only text: v, y, hjkl)."
@@ -1121,13 +1134,18 @@ opens the real file."
 
   ;; ---- Startup layout -----------------------------------------------------
   ;; When Emacs starts without files, the frame is maximized and split in four:
-  ;;   +--------------------+--------------------+
-  ;;   | Claude             | file explorer      |
-  ;;   +--------------------+--------------------+
-  ;;   | terminal (SPC ')   | editor             |
-  ;;   +--------------------+--------------------+
+  ;;   +------+------------------+------------------+
+  ;;   | file | Claude           | editor           |
+  ;;   | expl-+------------------+                  |
+  ;;   | orer | terminal (SPC ') |                  |
+  ;;   +------+------------------+------------------+
+  ;; The explorer is treemacs's own side window: a thin column down the left
+  ;; that stays put when the other windows change (SPC w + leaves it alone).
   ;; The cursor starts in the explorer: RET opens a file in the editor, a
   ;; shows Claude for the project under the cursor (started if needed).
+  ;;
+  ;; After a quit with SPC q q it opens in ~ instead (see "SPC q q starts
+  ;; fresh" below); after SPC q r it opens in the project as usual.
   ;;
   ;; Which project they all open in is picked at startup:
   ;;   1. The newest file in recent files (SPC f r). It wins by default.
@@ -1251,14 +1269,22 @@ folder TERM-DIR ansi-term was last in. A plist:
     (unless recentf-list (recentf-load-list))
     (my/startup-pick recentf-list (my/saved-term-dir)))
 
-  (defun my/show-in (window)
+  (defun my/show-in (window wanted)
     "A `display-buffer' action that puts the buffer in WINDOW, which stays
-dedicated if it was."
+dedicated if it was. Only for buffers WANTED (a predicate) says yes to:
+others are displayed as usual. Without that, anything displayed while this
+action is bound lands in WINDOW too: Spacemacs redrawing its home screen
+while treemacs scanned the folder put the home screen over the explorer."
     (list (lambda (buffer _alist)
-            (let ((dedicated (window-dedicated-p window)))
-              (set-window-buffer window buffer)
-              (set-window-dedicated-p window dedicated))
-            window)))
+            (when (funcall wanted buffer)
+              (let ((dedicated (window-dedicated-p window)))
+                (set-window-buffer window buffer)
+                (set-window-dedicated-p window dedicated))
+              window))))
+
+  (defun my/claude-buffer-p (buffer)
+    "Non-nil if BUFFER is a Claude terminal (named *claude-code[...]*)."
+    (string-prefix-p "*claude-code[" (buffer-name buffer)))
 
   (defun my/claude-window ()
     "The layout's Claude window, if it is still there."
@@ -1280,8 +1306,12 @@ dedicated if it was."
           (claude-code-ide-focus-on-open
            (and (eq where 'side) claude-code-ide-focus-on-open))
           (display-buffer-overriding-action
-           (cond ((windowp where) (my/show-in where))
-                 ((null where) '(display-buffer-no-window (allow-no-window . t)))
+           (cond ((windowp where) (my/show-in where #'my/claude-buffer-p))
+                 ((null where)
+                  (list (lambda (buffer alist)
+                          (and (my/claude-buffer-p buffer)
+                               (display-buffer-no-window buffer alist)))
+                        '(allow-no-window . t)))
                  (t display-buffer-overriding-action))))
       (funcall fn)))
 
@@ -1376,49 +1406,128 @@ others running out of sight (SPC a c t shows them)."
     (define-key evil-treemacs-state-map (kbd "a") #'my/claude-here))
 
   (defun my/ide-layout (pick)
-    "Split the frame into Claude, terminal, explorer and editor, in PICK's
-project (see `my/startup-pick'). Leaves the cursor in the explorer."
+    "Show the explorer down the left and split the rest of the frame into
+Claude, terminal and editor, in PICK's project (see `my/startup-pick').
+Leaves the cursor in the explorer."
     (let* ((root (plist-get pick :root))
            (claude-win (selected-window))
-           (explorer-win (split-window claude-win nil 'right))
-           (term-win (split-window claude-win nil 'below))
-           (editor-win (split-window explorer-win nil 'below)))
+           (editor-win (split-window claude-win nil 'right))
+           (term-win (split-window claude-win nil 'below)))
       (set-window-parameter claude-win 'my/role 'claude)
       (set-window-parameter editor-win 'my/role 'editor)
       ;; The editor first: its file is what Claude hears about on connecting.
       (with-selected-window editor-win
-        (if (plist-get pick :file)
-            (find-file (plist-get pick :file))
-          (dired root)))
+        (cond ((plist-get pick :file) (find-file (plist-get pick :file)))
+              ((plist-get pick :home)
+               (switch-to-buffer spacemacs-buffer-name)
+               (setq default-directory root))
+              (t (dired root))))
       (with-selected-window term-win
         (let ((default-directory (plist-get pick :term-dir)))
           (my/term-here)))
-      (with-selected-window explorer-win
-        (let ((default-directory root)
-              (display-buffer-overriding-action (my/show-in explorer-win)))
+      ;; Treemacs opens its own side window (`treemacs-width' wide), which
+      ;; other buffers never land in.
+      (with-selected-window editor-win
+        (let ((default-directory root))
           (condition-case err
               (treemacs-add-and-display-current-project-exclusively)
             (error (message "The explorer didn't open: %s"
                             (error-message-string err))))))
       ;; Other buffers (help, magit, ...) open in the editor, not over these.
-      (dolist (w (list claude-win term-win explorer-win))
+      (dolist (w (list claude-win term-win))
         (set-window-dedicated-p w 'my/ide))
       (my/claude-boot claude-win root)
-      (select-window explorer-win)
+      (select-window (or (and (fboundp 'treemacs-get-local-window)
+                              (treemacs-get-local-window))
+                         editor-win))
       (message "Opened in %s: %s"
                (abbreviate-file-name root) (plist-get pick :why))))
+
+  ;; ---- SPC q q starts fresh next time --------------------------------------
+  ;; Quitting with SPC q q (also SPC q Q and SPC q s) leaves a note, and the
+  ;; next start opens the layout in ~ instead of a project: Claude, terminal
+  ;; and explorer in ~, the home screen in the editor. SPC q r, or closing
+  ;; the window, leaves no note, so the layout opens in the project.
+  ;; The note is written only if Emacs really exits (not if the quit is
+  ;; cancelled), and read once at the next start.
+  (defvar my/fresh-start-file
+    (expand-file-name "fresh-start" spacemacs-cache-directory)
+    "Exists after a quit with SPC q q: the next start is a fresh one.")
+  (defvar my/quitting-fresh nil
+    "Non-nil while SPC q q is quitting.")
+  (defun my/quit-fresh (fn &rest args)
+    "Around SPC q q: if Emacs really exits, the next start is fresh."
+    (let ((my/quitting-fresh t))
+      (apply fn args)))
+  (advice-add 'spacemacs/prompt-kill-emacs :around #'my/quit-fresh)
+  (advice-add 'spacemacs/kill-emacs :around #'my/quit-fresh)
+  (defun my/note-fresh-start ()
+    "On exit, leave the fresh-start note if SPC q q is quitting."
+    (when my/quitting-fresh
+      (ignore-errors (with-temp-file my/fresh-start-file))))
+  (add-hook 'kill-emacs-hook #'my/note-fresh-start)
+  (defun my/fresh-pick ()
+    "Where the layout opens after SPC q q: ~, with the home screen in the editor."
+    (let ((home (expand-file-name "~/")))
+      (list :root home :file nil :home t :term-dir home
+            :why "fresh start (last quit was SPC q q; SPC q r keeps the project)")))
+  (defun my/take-fresh-start-note ()
+    "Non-nil if the last quit was SPC q q. Deletes the note either way."
+    (when (file-exists-p my/fresh-start-file)
+      (ignore-errors (delete-file my/fresh-start-file))
+      t))
+
+  ;; ---- SPC w + ------------------------------------------------------------
+  ;; Spacemacs's SPC w + needs exactly two windows and fails whenever the
+  ;; explorer is open: treemacs is a side window, and the toggle tries to
+  ;; make it the only window. This one counts only the other windows: with
+  ;; two of them it flips them between side by side and stacked, and leaves
+  ;; the explorer (and any other side window) where it is.
+  (setq treemacs-width 25)              ; the explorer column, in characters
+
+  (defun my/window-layout-toggle ()
+    "Flip the two windows between side by side and stacked.
+Side windows, such as the explorer, don't count and stay where they are."
+    (interactive)
+    (let* ((main (window-main-window))
+           (first (window-child main))
+           (second (and first (window-next-sibling first))))
+      (unless (and (window-live-p first) (window-live-p second)
+                   (null (window-next-sibling second)))
+        (user-error "SPC w + needs exactly two windows (the explorer doesn't count)"))
+      (let ((stacked (window-combined-p first))
+            (state (window-state-get second))
+            (selected (eq (selected-window) second)))
+        (delete-window second)
+        (let ((new (split-window first nil (if stacked 'right 'below))))
+          (window-state-put state new)
+          (when selected (select-window new))))))
+  (spacemacs/set-leader-keys "w+" #'my/window-layout-toggle)
 
   (defvar my/startup-layout-done nil
     "Non-nil once the startup layout ran, so reloading the config skips it.")
   (defun my/startup-layout ()
-    "Maximize the frame and split it into Claude, terminal, explorer and editor."
-    (unless my/startup-layout-done
+    "Maximize the frame: explorer down the left, then Claude, terminal and editor.
+After a quit with SPC q q, in ~ rather than the project (`my/fresh-pick')."
+    (cond
+     (my/startup-layout-done nil)
+     ;; A daemon (emacsclient -c) can be idle before its first window opens:
+     ;; wait for that window instead of giving up.
+     ((and (daemonp) (not (display-graphic-p)))
+      (add-hook 'server-after-make-frame-hook #'my/startup-layout-first-frame))
+     (t
       (setq my/startup-layout-done t)
-      (when (and (display-graphic-p)
-                 (one-window-p)
-                 (equal (buffer-name) (bound-and-true-p spacemacs-buffer-name)))
-        (set-frame-parameter nil 'fullscreen 'maximized)
-        (my/ide-layout (my/startup-pick-now)))))
+      (remove-hook 'server-after-make-frame-hook #'my/startup-layout-first-frame)
+      (let ((fresh (my/take-fresh-start-note)))
+        (when (and (display-graphic-p)
+                   (one-window-p)
+                   (equal (buffer-name) (bound-and-true-p spacemacs-buffer-name)))
+          (set-frame-parameter nil 'fullscreen 'maximized)
+          (my/ide-layout (if fresh (my/fresh-pick) (my/startup-pick-now))))))))
+  (defun my/startup-layout-first-frame ()
+    "The daemon's first window opened: lay it out once it has settled."
+    (remove-hook 'server-after-make-frame-hook #'my/startup-layout-first-frame)
+    (run-with-idle-timer 0.5 nil #'my/startup-layout))
   ;; Wait until startup is over and the home buffer is showing.
   (run-with-idle-timer 0.5 nil #'my/startup-layout)
 

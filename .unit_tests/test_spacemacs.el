@@ -90,7 +90,10 @@ must be among the states of that `evil-define-key'."
                   my/git-view-open my/git-view-quit my/startup-layout my/clip-log
                   my/claude-save-for-restart my/claude-resume-after-restart
                   my/term-remember-dir my/startup-pick my/ide-layout my/claude-boot
-                  my/claude-here my/claude-share-editor-file))
+                  my/claude-here my/claude-share-editor-file
+                  my/quit-fresh my/note-fresh-start my/take-fresh-start-note
+                  my/fresh-pick my/show-in my/claude-buffer-p my/window-layout-toggle
+                  my/startup-layout-first-frame))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -112,6 +115,21 @@ must be among the states of that `evil-define-key'."
   (should (eq (st-key-command 'term-raw-map [escape] 'insert) 'my/term-send-esc))
   (should (eq (st-key-command 'term-raw-map "C-S-c") 'my/term-copy)))
 
+(ert-deftest st-terminal-blue-is-light ()
+  "ANSI blue and bright blue are set light enough to read on black."
+  (require 'ansi-color)
+  (st-load 'defconst 'my/term-blue)
+  (st-load 'defconst 'my/term-bright-blue)
+  (let ((faces (cl-loop for f in (st-find 'set-face-attribute)
+                        collect (st-unquote (nth 1 f)))))
+    (should (memq 'ansi-color-blue faces))
+    (should (memq 'ansi-color-bright-blue faces)))
+  ;; Relative luminance well above blue2's ~0.07.
+  (dolist (c (list (symbol-value 'my/term-blue) (symbol-value 'my/term-bright-blue)))
+    (let ((rgb (color-name-to-rgb c)))
+      (should (> (+ (* 0.2126 (nth 0 rgb)) (* 0.7152 (nth 1 rgb)) (* 0.0722 (nth 2 rgb)))
+                 0.3)))))
+
 (ert-deftest st-diff-view-keys ()
   (should (eq (st-key-command 'diff-mode-map "RET" 'normal) 'diff-goto-source))
   (should (eq (st-key-command 'diff-mode-map "<backtab>" 'normal) 'diff-hunk-prev)))
@@ -122,7 +140,8 @@ must be among the states of that `evil-define-key'."
                         append (cl-loop for (k cmd) on (cdr form) by #'cddr
                                         collect (cons k (st-unquote cmd))))))
     (should (eq (cdr (assoc "'" pairs)) 'my/term-here))
-    (should (eq (cdr (assoc "acc" pairs)) 'claude-code-ide))))
+    (should (eq (cdr (assoc "acc" pairs)) 'claude-code-ide))
+    (should (eq (cdr (assoc "w+" pairs)) 'my/window-layout-toggle))))
 
 (ert-deftest st-hooks-and-settings ()
   (let ((hooks (mapcar (lambda (f) (cons (st-unquote (nth 1 f)) (st-unquote (nth 2 f))))
@@ -392,5 +411,116 @@ hour ago, folder B/sub, and the startup-pick functions loaded."
                                        (equal (nth 2 f) '(kbd "a"))
                                        (eq (st-unquote (nth 3 f)) 'my/claude-here)))
                       (st-find 'define-key))))
+
+;;; SPC q q starts fresh, SPC q r keeps the project
+
+(defvar my/fresh-start-file)
+
+(ert-deftest st-quit-fresh-wired ()
+  "SPC q q and q Q are wrapped; the note is written on exit; q r isn't wrapped."
+  (let ((advised (mapcar (lambda (f) (cons (st-unquote (nth 1 f)) (st-unquote (nth 3 f))))
+                         (st-find 'advice-add))))
+    (should (member '(spacemacs/prompt-kill-emacs . my/quit-fresh) advised))
+    (should (member '(spacemacs/kill-emacs . my/quit-fresh) advised))
+    (should-not (cl-find-if (lambda (a) (and (eq (cdr a) 'my/quit-fresh)
+                                             (string-match-p "restart" (symbol-name (car a)))))
+                            advised)))
+  (should (cl-find-if (lambda (f) (and (eq (st-unquote (nth 1 f)) 'kill-emacs-hook)
+                                       (eq (st-unquote (nth 2 f)) 'my/note-fresh-start)))
+                      (st-find 'add-hook))))
+
+(ert-deftest st-fresh-start-note ()
+  "Only a quit through SPC q q leaves the note; it is read once."
+  (st-load 'defvar 'my/quitting-fresh)   ; special everywhere, as in Emacs
+  (dolist (f '(my/quit-fresh my/note-fresh-start my/take-fresh-start-note))
+    (st-load 'defun f))
+  (let ((my/fresh-start-file (expand-file-name "fresh-start" (make-temp-file "st-fresh" t))))
+    ;; A restart (or closing the window): no note.
+    (my/note-fresh-start)
+    (should-not (my/take-fresh-start-note))
+    ;; SPC q q: the exit inside it leaves the note.
+    (my/quit-fresh #'my/note-fresh-start)
+    (should (file-exists-p my/fresh-start-file))
+    (should (my/take-fresh-start-note))
+    (should-not (file-exists-p my/fresh-start-file))
+    (should-not (my/take-fresh-start-note))))
+
+;;; Layout windows take only their own buffers
+
+(ert-deftest st-show-in-only-claims-wanted-buffers ()
+  "Claude's display rule takes Claude, not the home screen."
+  (dolist (f '(my/show-in my/claude-buffer-p))
+    (st-load 'defun f))
+  (let* ((win (selected-window))
+         (action (my/show-in win #'my/claude-buffer-p))
+         (fn (car action))
+         (tree (get-buffer-create "*claude-code[test]*"))
+         (home (get-buffer-create "*spacemacs*")))
+    (unwind-protect
+        (progn
+          (should-not (funcall fn home nil))
+          (should-not (eq (window-buffer win) home))
+          (should (eq (funcall fn tree nil) win))
+          (should (eq (window-buffer win) tree)))
+      (kill-buffer tree)
+      (kill-buffer home)))
+  (should (my/claude-buffer-p (get-buffer-create "*claude-code[proj]*")))
+  (should-not (my/claude-buffer-p (get-buffer-create "*Messages*")))
+  (kill-buffer "*claude-code[proj]*"))
+
+(defun st-two-windows-beside-explorer (stacked)
+  "Frame with a treemacs-like side window on the left and two windows,
+STACKED or side by side. Returns (EXPLORER A B)."
+  (delete-other-windows)
+  (let* ((a (selected-window))
+         (b (split-window a nil (if stacked 'below 'right)))
+         (explorer (display-buffer-in-side-window
+                    (get-buffer-create " *Treemacs-Buffer-test*")
+                    '((side . left) (window-width . 25)
+                      (window-parameters . ((no-delete-other-windows . t)))))))
+    (set-window-buffer a (get-buffer-create "editor"))
+    (set-window-buffer b (get-buffer-create "other"))
+    (list explorer a b)))
+
+(ert-deftest st-window-toggle-skips-the-explorer ()
+  "SPC w + flips the two windows and leaves the explorer on the left."
+  (st-load 'defun 'my/window-layout-toggle)
+  (set-frame-size (selected-frame) 200 50)
+  (unwind-protect
+      (cl-destructuring-bind (explorer a _b) (st-two-windows-beside-explorer t)
+        ;; Spacemacs's own toggle fails here: that is the bug.
+        (should-error (delete-other-windows explorer))
+        (my/window-layout-toggle)
+        (let ((other (get-buffer-window "other")))
+          (should (window-combined-p a t))            ; now side by side
+          (should (< (car (window-edges a)) (car (window-edges other)))))
+        (my/window-layout-toggle)
+        (should (window-combined-p a))                ; stacked again
+        (should (window-live-p explorer))
+        (should (eq (window-parameter explorer 'window-side) 'left))
+        (should (equal (mapcar (lambda (w) (buffer-name (window-buffer w)))
+                               (window-list nil 'nomini a))
+                       '("editor" "other" " *Treemacs-Buffer-test*"))))
+    (delete-other-windows (get-buffer-window "editor"))
+    (when-let ((w (get-buffer-window " *Treemacs-Buffer-test*"))) (delete-window w))))
+
+(ert-deftest st-window-toggle-needs-two-windows ()
+  (st-load 'defun 'my/window-layout-toggle)
+  (set-frame-size (selected-frame) 200 50)
+  (delete-other-windows)
+  (should-error (my/window-layout-toggle) :type 'user-error)
+  (split-window nil nil 'right)
+  (split-window nil nil 'below)
+  (should-error (my/window-layout-toggle) :type 'user-error)
+  (delete-other-windows))
+
+(ert-deftest st-fresh-pick-is-home ()
+  "After SPC q q the layout opens in ~ with the home screen in the editor."
+  (st-load 'defun 'my/fresh-pick)
+  (let ((pick (my/fresh-pick)))
+    (should (equal (plist-get pick :root) (expand-file-name "~/")))
+    (should (equal (plist-get pick :term-dir) (expand-file-name "~/")))
+    (should-not (plist-get pick :file))
+    (should (plist-get pick :home))))
 
 ;;; test_spacemacs.el ends here

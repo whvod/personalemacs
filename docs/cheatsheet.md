@@ -28,8 +28,10 @@ previous file, `RET` open that line in the real file, `q` close
 | key | does |
 |---|---|
 | `SPC a c c` / `t` | start Claude / show-hide its window |
-| `SPC q r` | restart Emacs; running Claude sessions come back (`claude --resume`) |
+| `SPC q r` | restart Emacs; running Claude sessions come back (`claude --resume`), layout opens in the project |
+| `SPC q q` | quit; the next start is fresh: the layout opens in `~`, home screen in the editor |
 | `a` in the explorer | Claude for the project under the cursor (started if needed) |
+| `SPC w +` | flip two windows between side by side and stacked; the explorer column doesn't count and stays put |
 | `Esc` | goes to Claude: stop a reply, close `/btw`, cancel a menu |
 | `C-<end>` / `C-<home>` | jump to the bottom / top of Claude's output |
 | `C-c C-j` | copy mode: `v` / `y` / hjkl; `i` to type again |

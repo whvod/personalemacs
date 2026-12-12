@@ -17,7 +17,7 @@
 Worked through roughly in this order: each step makes the next easier.
 
 ** Needs a check
-*** CHECK Right-click in Claude / ansi-term asks Copy or Paste
+*** CHECK Right-click in Claude / ansi-term asks Copy or Paste(FAILS) right click is auto pasting in claude and in ansi-term
 Was: right-click pasted on its own; random pastes (a ~grep~ command);
 unwanted text in the clipboard; couldn't copy from Claude to ansi-term.
 Want: right-click asks Copy or Paste, like a normal IDE.
@@ -27,6 +27,9 @@ Fix in (~a447f5c~): dragging only selects; right-click opens a menu with
 middle-click no longer pastes in terminals. Claude's terminal can't write
 to the clipboard itself (~eat-enable-kill-from-terminal nil~), and
 =~/clipboard-history.txt= logs which command copied each entry.
+
+now: stlil failing, also the right click in claude cli is auto pasting into its
+own chat input if that helps
 
 *** CHECK ~SPC q r~ brings back the Claude sessions that were running
 Fix in (~a447f5c~): before restarting, each Claude's folder and
@@ -40,7 +43,13 @@ headers and diff navigation. Done in ~e284ba2~, to be tested.
 ** Step 1: Claude terminal
 *** TODO Getting to the top of the chat is clunky
 Used to a scroll bar or a quick Vim jump. What do you suggest? Scrolling
-with the touchpad is also jumpy.
+with the touchpad is also jumpy. i would say a scroll bar would be nice and easy
+*** CHECK dark blue in the ansi-term is hard to read against the black background. make that blue lighter
+Emacs's default terminal blue (~blue2~, #0000ee) is now #6fa8ff, bright
+blue #9cc4ff (~my/term-blue~ in =home/.spacemacs=). Applies to ansi-term,
+Claude's terminal and shell/compile output. To be tested: ~ls --color~ in
+~SPC '~ after a restart.
+
 
 ** Step 2: speed
 *** TODO Speed up Emacs: writing in todo.md was super slow
@@ -59,6 +68,9 @@ Check first: ~SPC w r~ rotate, ~SPC w m~ maximize.
 - top right: file explorer that can change Claude's folder
 - bottom right: up to you (maybe the tamagotchi, or recent files + file explorer)
 - cursor starts in the file explorer
+-
+  alt enter stopped working (henice this bad formatting)
+  /btw is now stuck again. think it was cause  i ran a ctrl shft c to copy some text
 
 ** Step 4: one repo, setup from zero, clean docs
 *** TODO Combine personalemacs and home-config
@@ -93,7 +105,21 @@ A nice, fully featured git setup that clearly shows what's going on.
 Maybe a new alias: a supercharged git status / summary.
 
 *** TODO 3-way merge + Claude
-Not started.
+*** TODO ( think its at the start of the linethere was an existing issue about integrating a chat widow that can take in copy/paste of images do ocr
+***  i would propose we call it like ide-mode or something and it should bascially work just like vs code while being in emacs
+*** emacs should have the full context of the project we are working on. claude should be able to be
+*** toggled open and closed like copilot in vs code. this feature should also ask the user if they want to use claude/copilot/or  ther 
+***  personal ai server. this should be its own window so as not to distrube the intial emacs setup
+*** alt enter is putting a new line above the current line instead of below it for the todos but not for new lines of continued text
+***  this will require some planning but basically i want a project explorer easily findable and clickable
+*** a terminal, for c dev tehre should be aebugger, hopefully ccs debugger. a terminal, and the full emacs features availablei if 
+***  i decide to change things, i would expect it to know if we are working on c, python, bash 
+*** or lisp and adjust accordingly
+*** TODO can emacs integrate ccs 12.8.1, debugger into the above ide mode
+
+
+
+
 
 * Features (quirky)
 | #  | feature                                                         | status              |
