@@ -5,6 +5,70 @@
 
 (The vendored `.emacs.d/` is the old 2018-era Spacemacs snapshot from the emacs 26.1 / ubuntu 16.04 days; the live `~/.emacs.d` is a fresh clone of upstream Spacemacs.)
 
+## Set up a new machine
+
+This repo is the one copy of my config; the home folder only points at it.
+
+```sh
+git clone https://github.com/whvod/personalemacs.git ~/git/personalemacs
+
+# Emacs: ~/.spacemacs is a link to the repo file
+ln -sf ~/git/personalemacs/.spacemacs ~/.spacemacs
+
+# git: load my custom commands (git/aliases.gitconfig)
+git config --global include.path '~/git/personalemacs/git/aliases.gitconfig'
+
+# zsh: `git commit --ai` (add to ~/.zshrc)
+[[ -r ~/git/personalemacs/quirky/ai-commit.zsh ]] && source ~/git/personalemacs/quirky/ai-commit.zsh
+```
+
+## Cheat sheet
+
+Details and the reasons behind each one are in comments next to the
+config itself (`.spacemacs`, `git/aliases.gitconfig`). What I've learned
+along the way is in [learn/notes.md](learn/notes.md).
+
+### git (`git/aliases.gitconfig`)
+
+Add `--stat` to any of these for just the files.
+
+| command | shows |
+|---|---|
+| `git summary` | one screen: branch, ahead/behind GitHub, staged / not staged / untracked files, unpushed commits |
+| `git unpushed` | everything GitHub doesn't have yet: unpushed commits + uncommitted edits |
+| `git staged` | what the next commit will contain |
+| `git last [N]` | what the last N commits changed, as one diff (default 1) |
+| `git since <when>` | everything changed since a time: `git since yesterday`, `git since "2 hours ago"` |
+| `git commit --ai` | Claude writes a detailed commit message; commits only on y |
+
+### Claude terminal (`SPC a c ...`)
+
+| key | does |
+|---|---|
+| `SPC a c c` / `t` | start Claude / show-hide its window |
+| `Esc` | goes to Claude: stop a reply, close `/btw`, cancel a menu |
+| `C-<end>` / `C-<home>` | jump to the bottom / top of Claude's output |
+| `C-c C-j` | copy mode: `v` / `y` / hjkl; `i` to type again |
+| `C-y`, right-click | paste (right-click copies when something is selected) |
+| `M-m` | the SPC menu while typing in Claude |
+| `/exit` | end the Claude session |
+
+### ansi-term (`SPC '`)
+
+| key | does |
+|---|---|
+| `Esc`, `C-r`, `C-w`... | go to the shell (zsh vi mode, history search) |
+| `SPC SPC SPC` or `M-m` | the SPC menu |
+| `C-S-c` | copy the selection (copy mode if nothing is selected) |
+| `C-c C-j` / `i` | copy mode / back to typing |
+
+### Pet (`quirky/cursed-gotchi.el`)
+
+| key | does |
+|---|---|
+| `SPC o g` / `SPC o G` | pet window / stats in one line |
+| `SPC o t` | rubber duck (asks before sending anything) |
+
 ## Features
 
 

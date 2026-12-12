@@ -1,0 +1,58 @@
+# Custom git commands. Loaded from ~/.gitconfig with:
+#   git config --global include.path ~/git/personalemacs/git/aliases.gitconfig
+#
+# Where changes can be:
+#   edited files --git add--> staged --commit--> local commits --push--> GitHub (@{upstream})
+#
+# Extra flags pass through to the git command underneath, e.g.
+#   --stat        files + how many lines changed
+#   --name-only   just the file names
+#
+# An alias starting with ! runs in the shell (sh). `f() { ...; }; f` wraps
+# it in a function so it can take arguments ($1, $2, "$@").
+
+[alias]
+	# Everything GitHub doesn't have yet: unpushed commits AND uncommitted
+	# edits, as one diff against the branch on GitHub (as of the last fetch).
+	#   git unpushed          git unpushed --stat
+	unpushed = diff @{upstream}
+
+	# Only what's staged (git add-ed): exactly what the next commit will hold.
+	#   git staged            git staged --stat
+	staged = diff --cached
+
+	# What the last N commits changed, combined into one diff (default N=1).
+	# Uncommitted edits are not included.
+	#   git last              the last commit
+	#   git last 5 --stat     files changed by the last 5 commits
+	last = "!f() { \
+		case \"$1\" in \
+			''|*[!0-9]*) n=1 ;; \
+			*) n=$1; shift ;; \
+		esac; \
+		git diff \"HEAD~$n\" HEAD \"$@\"; \
+	}; f"
+
+	# Everything changed since a point in time, up to now (uncommitted edits
+	# included). Starts from the last commit made before that time.
+	#   git since yesterday   git since \"2 hours ago\" --stat   git since 2026-12-01
+	since = "!f() { \
+		if [ -z \"$1\" ]; then echo 'usage: git since <when> [diff flags]' >&2; return 1; fi; \
+		when=$1; shift; \
+		base=$(git rev-list -1 --before=\"$when\" HEAD); \
+		if [ -z \"$base\" ]; then echo \"no commit before $when\" >&2; return 1; fi; \
+		git diff \"$base\" \"$@\"; \
+	}; f"
+
+	# One screen, no diffs: branch, ahead/behind GitHub (as of the last
+	# fetch), then staged / unstaged / untracked files and unpushed commits.
+	# Empty sections are left out.
+	#   git summary
+	summary = "!f() { \
+		git status -sb | head -n 1; \
+		section() { out=$(\"$@\"); [ -n \"$out\" ] && printf '\\n%s\\n%s\\n' \"$title\" \"$out\"; return 0; }; \
+		title='staged (next commit):'; section git diff --cached --stat; \
+		title='not staged:'; section git diff --stat; \
+		title='untracked (new files):'; section git ls-files --others --exclude-standard; \
+		title='unpushed commits:'; section git log --oneline @{upstream}..; \
+	}; f"
