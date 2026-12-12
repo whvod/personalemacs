@@ -805,7 +805,16 @@ Right after a mouse drag copied text here, it only confirms the copy."
 
   ;; Dragging in Claude's terminal copies, like in ansi-term.
   (defun my/eat-setup ()
-    (setq-local mouse-drag-copy-region 'non-empty))
+    (setq-local mouse-drag-copy-region 'non-empty)
+    ;; Claude wraps its own lines. If Emacs wrapped a too-wide one as
+    ;; well, it would take two rows and push the input box off screen.
+    (setq-local truncate-lines t))
+
+  ;; Space Mono has no box-drawing characters (─ │ ┌ ▀ █...), so Emacs
+  ;; borrowed them from a proportional font, 17px wide instead of 10.
+  ;; Claude's input-box borders then wrapped onto a second row and pushed
+  ;; the input line out of the window. Take them from a monospace font.
+  (set-fontset-font t '(#x2500 . #x259F) (font-spec :family "DejaVu Sans Mono"))
   (add-hook 'eat-mode-hook #'my/eat-setup)
 
   ;; Half-black Claude window: once you scroll, eat stops keeping the
