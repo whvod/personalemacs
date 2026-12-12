@@ -29,7 +29,7 @@ done
 
 ## Open issues
 
-- [ ] **Multiple Claude windows go half black.** With several Claude sessions open in Emacs, windows sometimes render half black: can't scroll to find the input prompt or read the text without moving or deleting windows. Fix the cause rather than adding a "quick clear" feature. *Discuss before implementing.* *Fix in, needs a check after restarting Emacs:* claude-code-ide kept a terminal's old row count when only its window's height changed (`claude-code-ide-prevent-reflow-glitch`), and its width check was shared between sessions; now turned off, so each terminal always matches its window. If Claude's output now jumps or repeats on resize, try `claude-code-ide-no-flicker t` next. *Second fix in:* a scrolled Claude window could start partway down Claude's screen (chat on top, black below); it now snaps back to the top of the screen (`my/eat-keep-screen-in-view`).
+- [ x] **Multiple Claude windows go half black.** With several Claude sessions open in Emacs, windows sometimes render half black: can't scroll to find the input prompt or read the text without moving or deleting windows. Fix the cause rather than adding a "quick clear" feature. *Discuss before implementing.* *Fix in, needs a check after restarting Emacs:* claude-code-ide kept a terminal's old row count when only its window's height changed (`claude-code-ide-prevent-reflow-glitch`), and its width check was shared between sessions; now turned off, so each terminal always matches its window. If Claude's output now jumps or repeats on resize, try `claude-code-ide-no-flicker t` next. *Second fix in:* a scrolled Claude window could start partway down Claude's screen (chat on top, black below); it now snaps back to the top of the screen (`my/eat-keep-screen-in-view`).
 - [ ] **Unwanted text in the clipboard.** Only copy on explicit copy commands or right-click → Copy, especially while talking to the Claude CLI. Right-clicking code from vim pasted in `crunch for 18s done 12:27` instead. *Fix in, needs a check:* Claude's terminal can no longer write to the clipboard (`eat-enable-kill-from-terminal nil`); `~/clipboard-history.txt` now logs which command copied each entry.
 - [ ] **Pasting from a bash terminal into the Claude CLI** in Emacs comes through as straight lines. *Fix in, needs a check:* ansi-term no longer hard-wraps long lines (`term-suppress-hard-newline t`, affects new output only).
 - [ ] **Can't copy from Claude to ansi-term.** Try: `C-c C-j` in Claude (copy mode), select (drag or `v`), `y` / `C-S-c` / right-click, then `C-y` in ansi-term. *Fix in, needs a check:* dragging over text in Claude did copy it, but Claude's redraws dropped the highlight, so right-click saw no selection and pasted it straight back (`iiij`). Right-click now remembers a fresh drag-copy and only confirms it.
@@ -42,6 +42,19 @@ done
 - [] create template for .md files
 - [] if a scenario when i have two small windows and one big one. how can i toggle/switch between them so i can make oen window larger, rotating them per say
 - [] after  running /btw i cannot get back to a normal claude, cannot hit esc to leave to the btw meaning i have to restart the claude ssions. *Fix in, needs a check:* ESC in Claude's terminal used to switch Vim to normal state, so Claude never got it. In insert state ESC now goes to Claude; copy mode moved to `C-c C-j` (or `C-S-c` with nothing selected), like ansi-term.
+- [] make custom git commands
+- [] 3 way merge  + claude .. (idea)
+- [] after splitting a windo with spc w -, i ran spc - and expected a terminal to replae the window instead, the terminal is covering the whole bottom half of the screen. i have a continued preference for buffers to be shown verticall first over horiszontally when my screen is set up landscape
+- [] new git aliases should launch the output into a temporary folder in like a /tmp/ area so i can use emacs to look through it well, there should be additional formatting if we can afford it
+- [] claude is still getting things pasted in sem irandombly, i dont know if was rigt click or middle click but it was somehting that pushed in grep  command a bunch. i want to confirm a psate with right click then paste like a normal ide
+- []  getting to the top of the chat is kind of clunky, normally im used to a scroll bar or a quick vim jump, what do you suggest?. also scrolling is kind fo jumpy whe nusing the touchpad
+- [] .md files should be in a code editor format, preview of the md should be an optional thing so i can view the md, the code editor format should have heavy heavy auto suggestions that will finish things like "- []" or constantly be suggesting / prediicting what im going to write next. this will go well with the template ill eventually start doing
+
+## questions
+- are we in learn mode? would be nice to know what mode we are in at a glance in claude
+- how does the git since work?  git has built in parse for time
+- can we add the new git aliases to commands at the top when we run git -h?
+- can we add some auto backup option to files? what kind of system can we use to tag files that we want to auto add/commit( with the custom git ai feature we made), and push?
 ## 06: finish the rubber duck
 
 How it works now:
@@ -54,7 +67,7 @@ How it works now:
 
 Still to do:
 
-- [ ] Copilot and personalserver are untested for real (tests use a fake Copilot and a fake local server).
+    - [ ] Copilot and personalserver are untested for real (tests use a fake Copilot and a fake local server).
   - Copilot: `npm install -g @github/copilot`, then `copilot login`.
   - Own server: `git config --global quirky-ai.serverUrl http://HOST:PORT/v1` and `git config --global quirky-ai.serverModel MODEL`.
 - [ ] `quirky/README.md` doesn't describe the duck or the server question yet.
