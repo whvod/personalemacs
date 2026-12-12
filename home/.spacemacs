@@ -724,6 +724,9 @@ before packages are loaded."
       ;; Cursed-spirit pet: saves feed it, arrow keys hurt it, hjkl it loves.
       (when (require 'cursed-gotchi nil t)
         (cursed-gotchi-mode 1)
+        ;; Gojo's Hollow Purple, played over each new window while the
+        ;; startup layout is built (see "Every new window gets the layout").
+        (require 'gojo-splash nil t)
         (spacemacs/set-leader-keys
           "og" #'cursed-gotchi          ; SPC o g  show / hide the pet
           "oG" #'cursed-gotchi-status     ; SPC o G  vitals in the echo area
@@ -1139,7 +1142,8 @@ opens the real file."
       (kbd "RET")       #'diff-goto-source))
 
   ;; ---- Startup layout -----------------------------------------------------
-  ;; When Emacs starts without files, the frame is maximized and split in four:
+  ;; When Emacs starts without files, and in each new emacsclient window
+  ;; without files, the frame is maximized and split in four:
   ;;   +------+------------------+------------------+
   ;;   | file | Claude           | editor           |
   ;;   | expl-+------------------+                  |
@@ -1348,9 +1352,17 @@ others running out of sight (SPC a c t shows them)."
                      (car saved))))
       (dolist (s saved)
         (unless (eq s main) (my/claude-start (car s) (cadr s) nil)))
-      (if main
-          (my/claude-start (car main) (cadr main) window)
-        (my/claude-start root nil window))))
+      (cond (main (my/claude-start (car main) (cadr main) window))
+            ;; A second window on the same project shares its Claude.
+            ((my/claude-show-running window root))
+            (t (my/claude-start root nil window)))))
+
+  (defun my/claude-show-running (window root)
+    "Show the Claude already running in ROOT in WINDOW. Nil if there is none."
+    (require 'claude-code-ide)
+    (when-let ((session (my/claude-session-in root)))
+      (set-window-buffer window (claude-code-ide-mcp-session-buffer session))
+      t))
 
   ;; Claude hears about the buffer you're in, and only once you move in it.
   ;; With the cursor in the explorer it would hear about nothing, so when a
@@ -1510,32 +1522,69 @@ Side windows, such as the explorer, don't count and stay where they are."
           (when selected (select-window new))))))
   (spacemacs/set-leader-keys "w+" #'my/window-layout-toggle)
 
-  (defvar my/startup-layout-done nil
-    "Non-nil once the startup layout ran, so reloading the config skips it.")
-  (defun my/startup-layout ()
-    "Maximize the frame: explorer down the left, then Claude, terminal and editor.
-After a quit with SPC q q, in ~ rather than the project (`my/fresh-pick')."
-    (cond
-     (my/startup-layout-done nil)
-     ;; A daemon (emacsclient -c) can be idle before its first window opens:
-     ;; wait for that window instead of giving up.
-     ((and (daemonp) (not (display-graphic-p)))
-      (add-hook 'server-after-make-frame-hook #'my/startup-layout-first-frame))
-     (t
-      (setq my/startup-layout-done t)
-      (remove-hook 'server-after-make-frame-hook #'my/startup-layout-first-frame)
+  ;; ---- Every new window gets the layout, behind a cutscene ---------------
+  ;; Each new Emacs window with nothing to open (the GUI at startup, and
+  ;; every `emacsclient -c', the second one included) gets the layout.
+  ;; While it is built, a 5 s cutscene covers the window: the pet, as Gojo,
+  ;; fires Hollow Purple (quirky/gojo-splash.el). It hides the home screen
+  ;; and the windows jumping into place; when it ends, the layout is ready.
+  ;; Windows opened on a file (`emacsclient -c FILE') are left alone.
+  (defun my/layout-frame-p (frame)
+    "Non-nil if FRAME should get the layout: a graphical window not laid
+out yet, with one window showing the home screen (or *scratch*)."
+    (and (frame-live-p frame)
+         (display-graphic-p frame)
+         (not (frame-parent frame))
+         (not (frame-parameter frame 'my/laid-out))
+         (= 1 (length (window-list frame 'nomini)))
+         (member (buffer-name (window-buffer (frame-root-window frame)))
+                 (list (bound-and-true-p spacemacs-buffer-name) "*scratch*"))))
+
+  (defun my/layout-frame (frame)
+    "Cover FRAME with the cutscene and build the layout underneath."
+    (when (my/layout-frame-p frame)
+      (set-frame-parameter frame 'my/laid-out t)
+      (set-frame-parameter frame 'fullscreen 'maximized)
+      (when (fboundp 'gojo-splash-start)
+        (gojo-splash-start frame))
+      ;; A moment later, so the cutscene is on screen before the build
+      ;; holds up redrawing for a second.
+      (run-with-timer 0.3 nil #'my/layout-frame-build frame)))
+
+  (defun my/layout-frame-build (frame)
+    "Build the layout in FRAME. The first window after a quit with
+SPC q q opens in ~ (`my/fresh-pick'), the others in the project."
+    (when (frame-live-p frame)
       (let ((fresh (my/take-fresh-start-note)))
-        (when (and (display-graphic-p)
-                   (one-window-p)
-                   (equal (buffer-name) (bound-and-true-p spacemacs-buffer-name)))
-          (set-frame-parameter nil 'fullscreen 'maximized)
-          (my/ide-layout (if fresh (my/fresh-pick) (my/startup-pick-now))))))))
-  (defun my/startup-layout-first-frame ()
-    "The daemon's first window opened: lay it out once it has settled."
-    (remove-hook 'server-after-make-frame-hook #'my/startup-layout-first-frame)
-    (run-with-idle-timer 0.5 nil #'my/startup-layout))
+        (with-selected-frame frame
+          (select-window (frame-root-window frame))
+          (condition-case err
+              (my/ide-layout (if fresh (my/fresh-pick) (my/startup-pick-now)))
+            (error (message "The layout didn't open: %s"
+                            (error-message-string err))))))))
+
+  (defun my/startup-layout ()
+    "Lay out the window Emacs started with (not for a daemon: its windows
+come from emacsclient, see `my/layout-client-frame')."
+    (unless (daemonp)
+      (my/layout-frame (selected-frame))))
   ;; Wait until startup is over and the home buffer is showing.
   (run-with-idle-timer 0.5 nil #'my/startup-layout)
+
+  ;; emacsclient: the new window's hook runs before anything is drawn, so the
+  ;; cutscene is the first thing you see. Whether files were given is only
+  ;; known inside `server-execute', so it is noted there.
+  (defvar my/client-files nil
+    "While emacsclient's request runs: non-nil if it named files to open.")
+  (defun my/note-client-files (fn proc files &rest args)
+    (let ((my/client-files files))
+      (apply fn proc files args)))
+  (advice-add 'server-execute :around #'my/note-client-files)
+  (defun my/layout-client-frame ()
+    "A new emacsclient window: lay it out, unless it opens files."
+    (unless my/client-files
+      (my/layout-frame (selected-frame))))
+  (add-hook 'server-after-make-frame-hook #'my/layout-client-frame)
 
   ;; ---- SPC q r brings Claude back ----------------------------------------
   ;; Just before a restart (SPC q r), note every Claude running in an Emacs

@@ -31,6 +31,16 @@ to the clipboard itself (~eat-enable-kill-from-terminal nil~), and
 now: stlil failing, also the right click in claude cli is auto pasting into its
 own chat input if that helps
 
+*** CHECK Second emacsclient window opened on a shifted home screen
+Was: the first ~emacsclient -c~ got the layout, the second only the home
+screen, badly shifted; and each window showed the home screen before
+jumping into the layout.
+Fix: every new window without files gets the layout (a second window on
+the same project shares its Claude and terminal). While it is built, a
+5 s full-screen cutscene covers it: Gojo fires Hollow Purple
+(=quirky/gojo-splash.el=). To test: open two ~emacsclient -c~ windows;
+~M-x gojo-splash~ replays the cutscene.
+
 *** CHECK ~SPC q r~ brings back the Claude sessions that were running
 Fix in (~a447f5c~): before restarting, each Claude's folder and
 conversation id are saved; after the restart each is started again with

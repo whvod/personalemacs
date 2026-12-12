@@ -44,6 +44,24 @@ The mode line shows `(^ω^) Lv4 ■■■■□` (face, level, hunger). Click it
 Notes: if two Emacs instances run at once, the last one to save wins.
 Everything tunable is in `M-x customize-group RET cursed-gotchi`.
 
+## gojo-splash.el: Hollow Purple while a window opens
+
+Each new Emacs window with nothing to open (the GUI at startup and every
+`emacsclient -c`) is covered for 5 seconds by a full-screen pixel-art cutscene
+while the startup layout is built underneath: the pet in its Gojo form lifts the
+blindfold, gathers Blue and Red, merges them into Hollow Purple and fires it. The
+purple floods the screen, fades to black, and the finished layout shows. No home
+screen, no windows jumping into place.
+
+- `M-x gojo-splash` plays it over the current window; `M-x gojo-splash-stop` ends it.
+- It is a borderless child frame over the window, so nothing underneath changes.
+  Frames are timed by the clock: a busy Emacs drops some (~15 fps maximized) but
+  it always ends on time.
+- Tunable in `M-x customize-group RET gojo-splash`: `gojo-splash-duration` (5 s),
+  `gojo-splash-fps`, `gojo-splash-pixel-size` (smaller is finer and slower).
+- Uses the pet's sprites and palette from `cursed-gotchi.el`, whatever its level.
+- Tests: `test/gojo-splash-test.el` (draws the story frame by frame, no display needed).
+
 ## git commit --ai: detailed commit messages you approve first
 
 ```sh

@@ -93,7 +93,8 @@ must be among the states of that `evil-define-key'."
                   my/claude-here my/claude-share-editor-file
                   my/quit-fresh my/note-fresh-start my/take-fresh-start-note
                   my/fresh-pick my/show-in my/claude-buffer-p my/window-layout-toggle
-                  my/startup-layout-first-frame))
+                  my/layout-frame-p my/layout-frame my/layout-frame-build
+                  my/note-client-files my/layout-client-frame my/claude-show-running))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -522,5 +523,77 @@ STACKED or side by side. Returns (EXPLORER A B)."
     (should (equal (plist-get pick :term-dir) (expand-file-name "~/")))
     (should-not (plist-get pick :file))
     (should (plist-get pick :home))))
+
+;;; Every new window gets the layout, behind the cutscene
+
+(defvar my/client-files)
+(defvar spacemacs-buffer-name)
+
+(ert-deftest st-client-frames-get-the-layout ()
+  "Every emacsclient window is hooked (not just the first); files are noted."
+  (let ((hooks (mapcar (lambda (f) (cons (st-unquote (nth 1 f)) (st-unquote (nth 2 f))))
+                       (st-find 'add-hook)))
+        (advised (mapcar (lambda (f) (cons (st-unquote (nth 1 f)) (st-unquote (nth 3 f))))
+                         (st-find 'advice-add))))
+    (should (member '(server-after-make-frame-hook . my/layout-client-frame) hooks))
+    (should (member '(server-execute . my/note-client-files) advised))
+    ;; The hook is never removed again (that left the 2nd window bare).
+    (should-not (cl-find-if (lambda (f) (eq (st-unquote (nth 1 f)) 'server-after-make-frame-hook))
+                            (st-find 'remove-hook))))
+  (st-load 'defvar 'my/client-files)
+  (st-load 'defun 'my/note-client-files)
+  (should (equal (my/note-client-files (lambda (_proc files &rest _) (list files my/client-files))
+                                       'proc '("a.c") nil nil)
+                 '(("a.c") ("a.c"))))
+  (should-not my/client-files))
+
+(ert-deftest st-layout-frame-p-needs-a-bare-graphical-window ()
+  "Only graphical, not-yet-laid-out windows showing the home screen qualify."
+  (st-load 'defun 'my/layout-frame-p)
+  (let ((spacemacs-buffer-name "*spacemacs*")
+        (frame (selected-frame)))
+    (delete-other-windows)
+    (switch-to-buffer (get-buffer-create "*spacemacs*"))
+    (unwind-protect
+        (progn
+          ;; The batch terminal isn't graphical.
+          (should-not (my/layout-frame-p frame))
+          (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+            (should (my/layout-frame-p frame))
+            (set-frame-parameter frame 'my/laid-out t)
+            (should-not (my/layout-frame-p frame))
+            (set-frame-parameter frame 'my/laid-out nil)
+            (switch-to-buffer (get-buffer-create "notes.org"))
+            (should-not (my/layout-frame-p frame))
+            (switch-to-buffer "*spacemacs*")
+            (split-window)
+            (should-not (my/layout-frame-p frame))))
+      (set-frame-parameter frame 'my/laid-out nil)
+      (delete-other-windows)
+      (kill-buffer "notes.org")
+      (kill-buffer "*spacemacs*"))))
+
+(ert-deftest st-second-window-shares-claude ()
+  "With a Claude already running in the project, the boot shows it."
+  (dolist (f '(my/claude-boot my/claude-show-running))
+    (st-load 'defun f))
+  (let* ((buf (get-buffer-create "*claude-code[proj]*"))
+         (started nil)
+         (win (selected-window)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'require) #'ignore)
+                  ((symbol-function 'my/claude-read-restart-file) #'ignore)
+                  ((symbol-function 'my/claude-session-in)
+                   (lambda (root) (and (equal root "/proj/") 'session)))
+                  ((symbol-function 'claude-code-ide-mcp-session-buffer)
+                   (lambda (_s) buf))
+                  ((symbol-function 'my/claude-start)
+                   (lambda (&rest args) (push args started))))
+          (my/claude-boot win "/proj/")
+          (should (eq (window-buffer win) buf))
+          (should-not started)
+          (my/claude-boot win "/other/")
+          (should (equal started (list (list "/other/" nil win)))))
+      (kill-buffer buf))))
 
 ;;; test_spacemacs.el ends here
