@@ -808,6 +808,20 @@ Right after a mouse drag copied text here, it only confirms the copy."
     (setq-local mouse-drag-copy-region 'non-empty))
   (add-hook 'eat-mode-hook #'my/eat-setup)
 
+  ;; Half-black Claude window: once you scroll, eat stops keeping the
+  ;; window lined up with the terminal, so it can start partway down
+  ;; Claude's screen: the bottom of the chat on top, empty black below.
+  ;; Never start a window below the top of the terminal's screen.
+  ;; Scrolling up into real scrollback still works.
+  (defun my/eat-keep-screen-in-view (window start)
+    (with-current-buffer (window-buffer window)
+      (when (and (bound-and-true-p eat-terminal)
+                 (> start (eat-term-display-beginning eat-terminal)))
+        (set-window-start window (eat-term-display-beginning eat-terminal) t))))
+  (defun my/eat-setup-scroll ()
+    (add-hook 'window-scroll-functions #'my/eat-keep-screen-in-view nil t))
+  (add-hook 'eat-mode-hook #'my/eat-setup-scroll)
+
   ;; Only explicit copies (y, C-S-c, right-click) reach the clipboard.
   ;; Programs in the terminal can't put text there themselves: Claude
   ;; copied whatever you clicked or dragged over (e.g. its "Crunched for
