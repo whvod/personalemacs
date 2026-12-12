@@ -18,9 +18,33 @@ ln -sf ~/git/personalemacs/.spacemacs ~/.spacemacs
 # git: load my custom commands (git/aliases.gitconfig)
 git config --global include.path '~/git/personalemacs/git/aliases.gitconfig'
 
+# tests before every push to master (.githooks/pre-push)
+git -C ~/git/personalemacs config core.hooksPath .githooks
+
 # zsh: `git commit --ai` (add to ~/.zshrc)
 [[ -r ~/git/personalemacs/quirky/ai-commit.zsh ]] && source ~/git/personalemacs/quirky/ai-commit.zsh
 ```
+
+## Tests
+
+`.unit_tests/run.sh` runs light checks that the features are still there
+and nothing big is broken (about 10 s):
+
+- **syntax:** every script parses (sh, zsh, Python, the git alias file)
+- **git commands:** each alias run against a throwaway repo with a fake GitHub
+- **.spacemacs:** reads cleanly, features defined and bound, a few
+  functions run on their own (plain `emacs -Q`, no Spacemacs needed)
+- **quirky:** the pet and `git commit --ai` tests
+
+Where they run:
+
+- **GitHub Actions** (`.github/workflows/tests.yml`): every push to
+  `develop` or `master`; the result shows as a tick or cross on GitHub.
+- **pre-push hook** (`.githooks/pre-push`): a push to `master` is refused
+  unless the tests pass on that exact commit. Other branches push freely.
+
+Flow: work on `develop`, push, check the tick on GitHub, then
+`git switch master && git merge develop && git push`.
 
 ## Cheat sheet
 

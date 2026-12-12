@@ -1,0 +1,26 @@
+# Runs .unit_tests/run.sh on GitHub for every push to develop or master
+# and for pull requests into master. Results show next to each commit on
+# GitHub (green tick / red cross) and under the Actions tab.
+name: tests
+
+on:
+  push:
+    branches: [develop, master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:   # "Run workflow" button in the Actions tab
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Emacs and zsh
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends emacs-nox zsh
+
+      - name: Run .unit_tests
+        run: .unit_tests/run.sh

@@ -1,0 +1,41 @@
+#!/bin/sh
+# Before anything is pushed to master (or main), run .unit_tests/run.sh on
+# the exact commit being pushed and refuse the push if a test fails.
+# Other branches (develop...) push straight away; GitHub Actions tests them
+# and shows the result on GitHub.
+#
+# Turned on per clone with:   git config core.hooksPath .githooks
+# Skip it once (emergency):   git push --no-verify
+#
+# git feeds this hook one line per branch being pushed:
+#   <local ref> <local sha> <remote ref> <remote sha>
+
+zero=0000000000000000000000000000000000000000
+status=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case $remote_ref in
+    refs/heads/master|refs/heads/main) ;;
+    *) continue ;;
+  esac
+  [ "$local_sha" = "$zero" ] && continue   # deleting the branch: nothing to test
+
+  branch=${remote_ref#refs/heads/}
+  echo "pre-push: testing $(git rev-parse --short "$local_sha") before it goes to $branch"
+
+  # Test the commit itself, not the working tree: uncommitted edits don't count.
+  tmp=$(mktemp -d)
+  git archive "$local_sha" | tar -x -C "$tmp"
+  if "$tmp/.unit_tests/run.sh" > "$tmp.log" 2>&1; then
+    echo "pre-push: tests passed"
+    rm -f "$tmp.log"
+  else
+    tail -n 30 "$tmp.log"
+    echo "pre-push: tests FAILED, push to $branch refused (full log: $tmp.log)"
+    echo "pre-push: fix it on develop, or skip once with git push --no-verify"
+    status=1
+  fi
+  rm -rf "$tmp"
+done
+
+exit $status

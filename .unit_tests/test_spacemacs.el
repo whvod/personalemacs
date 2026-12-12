@@ -1,0 +1,207 @@
+;;; test_spacemacs.el --- light checks on .spacemacs  -*- lexical-binding: t -*-
+
+;; Runs in a plain `emacs -Q --batch', without Spacemacs, eat or evil:
+;;   emacs -Q --batch -l .unit_tests/test_spacemacs.el -f ert-run-tests-batch-and-exit
+;;
+;; 1. The file reads cleanly (no unbalanced parens).
+;; 2. The features are still there: functions defined, keys bound, hooks added.
+;; 3. A few functions that don't need Spacemacs are pulled out of the file
+;;    and run on their own, with the packages they call replaced by stubs.
+
+(require 'ert)
+(require 'cl-lib)
+
+;; eat's variable, declared special so `let' binds it for the code under
+;; test (without this, lexical-binding makes the `let' invisible to it).
+(defvar eat-terminal)
+
+(defconst st-file
+  (expand-file-name "../.spacemacs"
+                    (file-name-directory (or load-file-name buffer-file-name))))
+
+(defun st-forms ()
+  "All top-level forms in .spacemacs."
+  (with-temp-buffer
+    (insert-file-contents st-file)
+    (set-syntax-table emacs-lisp-mode-syntax-table) ; so ; starts a comment
+    (let (forms)
+      ;; Skip spaces and comments first: if text is left, it must read as a
+      ;; whole form, so a missing ) at the end is an error, not "done".
+      (while (progn (forward-comment (buffer-size)) (not (eobp)))
+        (push (condition-case nil
+                  (read (current-buffer))
+                (end-of-file (error "Unbalanced parens: a form in .spacemacs never closes")))
+              forms))
+      (nreverse forms))))
+
+(defun st-find (head)
+  "Every form anywhere in .spacemacs that starts with the symbol HEAD."
+  (let (found)
+    (cl-labels ((walk (x)
+                  (when (consp x)
+                    (when (eq (car x) head) (push x found))
+                    (while (consp x)
+                      (walk (car x))
+                      (setq x (cdr x))))))
+      (mapc #'walk (st-forms)))
+    (nreverse found)))
+
+(defun st-def (head name)
+  "The (HEAD NAME ...) form, e.g. (st-def \\='defun \\='my/term-here)."
+  (cl-find name (st-find head) :key #'cadr))
+
+(defun st-load (head name)
+  "Evaluate the (HEAD NAME ...) form from .spacemacs."
+  (let ((form (st-def head name)))
+    (unless form (error "%s %s not found in .spacemacs" head name))
+    (eval form t)))
+
+(defun st-unquote (x)
+  "Strip ' and #' from X."
+  (if (and (consp x) (memq (car x) '(quote function))) (cadr x) x))
+
+(defun st-key-command (map key &optional state)
+  "Command bound to KEY in MAP by an `evil-define-key' in .spacemacs.
+KEY is a vector like [escape] or a string for (kbd ...). STATE, if given,
+must be among the states of that `evil-define-key'."
+  (cl-loop for form in (st-find 'evil-define-key)
+           for states = (st-unquote (nth 1 form))
+           when (and (eq (nth 2 form) map)
+                     (or (null state) (eq states state)
+                         (and (listp states) (memq state states))))
+           thereis (cl-loop for (k cmd) on (nthcdr 3 form) by #'cddr
+                            when (equal (if (and (consp k) (eq (car k) 'kbd)) (cadr k) k)
+                                        key)
+                            return (st-unquote cmd))))
+
+;;; 1. Reads cleanly
+
+(ert-deftest st-reads-cleanly ()
+  (let ((forms (st-forms)))
+    (should (> (length forms) 3))
+    (should (st-def 'defun 'dotspacemacs/user-config))))
+
+;;; 2. Features are still there
+
+(ert-deftest st-functions-defined ()
+  (dolist (name '(my/eat-send-esc my/eat-paste my/eat-mouse-paste my/claude-menu-p
+                  my/eat-keep-screen-in-view my/eat-setup my/term-copy my/term-send-esc
+                  my/term-space my/term-here my/split-window-by-monitor
+                  my/git-view-open my/git-view-quit my/startup-layout my/clip-log))
+    (should (st-def 'defun name))))
+
+(ert-deftest st-claude-terminal-keys ()
+  "ESC, C-end and C-home reach Claude; C-c C-j enters copy mode."
+  (should (eq (st-key-command 'eat-mode-map [escape] 'insert) 'my/eat-send-esc))
+  (should (eq (st-key-command 'eat-mode-map [C-end] 'insert) 'eat-self-input))
+  (should (eq (st-key-command 'eat-mode-map [C-home] 'insert) 'eat-self-input))
+  (should (eq (st-key-command 'eat-mode-map "C-c C-j" 'insert) 'evil-normal-state))
+  (should (eq (st-key-command 'eat-mode-map "j" 'insert) 'my/eat-menu-down)))
+
+(ert-deftest st-ansi-term-keys ()
+  (should (eq (st-key-command 'term-raw-map [escape] 'insert) 'my/term-send-esc))
+  (should (eq (st-key-command 'term-raw-map "C-S-c") 'my/term-copy)))
+
+(ert-deftest st-diff-view-keys ()
+  (should (eq (st-key-command 'diff-mode-map "RET" 'normal) 'diff-goto-source))
+  (should (eq (st-key-command 'diff-mode-map "<backtab>" 'normal) 'diff-hunk-prev)))
+
+(ert-deftest st-leader-keys ()
+  "SPC ' opens the terminal in place; SPC a c c starts Claude."
+  (let ((pairs (cl-loop for form in (st-find 'spacemacs/set-leader-keys)
+                        append (cl-loop for (k cmd) on (cdr form) by #'cddr
+                                        collect (cons k (st-unquote cmd))))))
+    (should (eq (cdr (assoc "'" pairs)) 'my/term-here))
+    (should (eq (cdr (assoc "acc" pairs)) 'claude-code-ide))))
+
+(ert-deftest st-hooks-and-settings ()
+  (let ((hooks (mapcar (lambda (f) (cons (st-unquote (nth 1 f)) (st-unquote (nth 2 f))))
+                       (st-find 'add-hook))))
+    (should (member '(eat-mode-hook . my/eat-setup-scroll) hooks))
+    (should (member '(eat-mode-hook . my/eat-setup) hooks)))
+  ;; Claude's input box: no line wrapping in eat, monospace box-drawing font.
+  (should (member '(setq-local truncate-lines t) (st-def 'defun 'my/eat-setup)))
+  (should (cl-find-if (lambda (f) (equal (st-unquote (nth 2 f)) '(#x2500 . #x259F)))
+                      (st-find 'set-fontset-font)))
+  ;; Programs in Claude's terminal can't write to the clipboard.
+  (should (member '(setq eat-enable-kill-from-terminal nil) (st-find 'setq))))
+
+;;; 3. Functions run on their own
+
+(ert-deftest st-eat-send-esc-sends-escape ()
+  (st-load 'defun 'my/eat-send-esc)
+  (let (sent (eat-terminal 'fake))
+    (cl-letf (((symbol-function 'eat-term-send-string)
+               (lambda (_term s) (setq sent s))))
+      (my/eat-send-esc))
+    (should (equal sent "\e"))))
+
+(ert-deftest st-claude-menu-detection ()
+  "j / k only act as arrows when Claude shows a menu footer."
+  (st-load 'defun 'my/claude-menu-p)
+  (with-temp-buffer
+    (setq-local eat-terminal t)
+    (insert "Do you trust this folder?\n❯ 1. Yes\n  2. No\n\nEnter to confirm · Esc to cancel\n")
+    (should (my/claude-menu-p))
+    (erase-buffer)
+    (insert "❯ just typing a message with j and k in it\n")
+    (should-not (my/claude-menu-p))))
+
+(ert-deftest st-splits-side-by-side-on-landscape ()
+  (st-load 'defun 'my/split-window-by-monitor)
+  (cl-letf (((symbol-function 'split-window-sensibly)
+             (lambda (&optional _w) split-height-threshold)))
+    (let ((split-height-threshold 80))
+      (cl-letf (((symbol-function 'frame-monitor-workarea) (lambda (&rest _) '(0 0 1920 1080))))
+        (should (null (my/split-window-by-monitor))))
+      (cl-letf (((symbol-function 'frame-monitor-workarea) (lambda (&rest _) '(0 0 1080 1920))))
+        (should (eql (my/split-window-by-monitor) 80))))))
+
+(ert-deftest st-claude-window-snaps-back-to-screen-top ()
+  "A Claude window scrolled below the terminal's screen top moves back."
+  (st-load 'defun 'my/eat-keep-screen-in-view)
+  (with-temp-buffer
+    (dotimes (i 100) (insert (format "line %d\n" i)))
+    (setq-local eat-terminal 'fake)
+    (let ((win (selected-window))
+          (screen-top (save-excursion (goto-char (point-min)) (forward-line 40) (point))))
+      (set-window-buffer win (current-buffer))
+      (cl-letf (((symbol-function 'eat-term-display-beginning) (lambda (_) screen-top)))
+        (set-window-start win (+ screen-top 50))
+        (my/eat-keep-screen-in-view win (+ screen-top 50))
+        (should (= (window-start win) screen-top))
+        ;; Scrolling up into scrollback is left alone.
+        (set-window-start win 1)
+        (my/eat-keep-screen-in-view win 1)
+        (should (= (window-start win) 1))))))
+
+(ert-deftest st-git-view-opens-read-only-in-repo ()
+  (st-load 'defun 'my/git-view-quit)
+  (st-load 'defun 'my/git-view-open)
+  (let ((file (make-temp-file "git-view-" nil ".diff"
+                              "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"))
+        (root (make-temp-file "repo-" t))
+        quit-key)
+    (unwind-protect
+        (cl-letf (((symbol-function 'evil-local-set-key)
+                   (lambda (_state key cmd) (when (equal key "q") (setq quit-key cmd))))
+                  ((symbol-function 'select-frame-set-input-focus) #'ignore))
+          (my/git-view-open file root)
+          (should (eq major-mode 'diff-mode))
+          (should buffer-read-only)
+          (should (equal default-directory (file-name-as-directory root)))
+          (should (eq quit-key 'my/git-view-quit))
+          (kill-buffer))
+      (delete-file file)
+      (delete-directory root))))
+
+(ert-deftest st-clipboard-log-skips-secrets ()
+  (st-load 'defvar 'my/clip-secret-regexp)
+  (dolist (secret '("sk-ant-api03-abcdefghijklmnopqrstuvwx"
+                    "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+                    "AKIAABCDEFGHIJKLMNOP"))
+    (should (string-match-p my/clip-secret-regexp secret)))
+  (dolist (plain '("git since yesterday" "(defun my/term-here ())" "hello world"))
+    (should-not (string-match-p my/clip-secret-regexp plain))))
+
+;;; test_spacemacs.el ends here
