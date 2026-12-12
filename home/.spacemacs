@@ -915,6 +915,7 @@ before packages are loaded."
       [C-end]           #'eat-self-input
       [C-home]          #'eat-self-input
       (kbd "C-c C-j")   #'evil-normal-state
+      " "               #'my/term-space   ; SPC SPC SPC = the SPC menu
       (kbd "C-y")       #'my/eat-paste
       (kbd "C-S-v")     #'my/eat-paste
       (kbd "<S-insert>") #'my/eat-paste
@@ -1002,10 +1003,18 @@ With nothing selected, switch to copy mode (read-only text: v, y, hjkl)."
       (evil-normal-state)
       (message "Copy mode: v / V to select, y to copy, i to type again")))
 
-  (defvar my/term-space-count 0 "Quick spaces typed in a row in ansi-term.")
+  ;; Three quick spaces open the SPC menu in both terminals: ansi-term and
+  ;; Claude's (eat), where SPC itself has to reach the program. A space
+  ;; typed alone, or slower than 0.4 s apart, is just a space.
+  (defvar my/term-space-count 0 "Quick spaces typed in a row in a terminal.")
   (defvar my/term-space-time 0 "When the last of those spaces was typed.")
+  (defun my/term-send (string)
+    "Send STRING to the program in this terminal (Claude's eat or ansi-term)."
+    (if (bound-and-true-p eat-terminal)
+        (eat-term-send-string eat-terminal string)
+      (term-send-raw-string string)))
   (defun my/term-space ()
-    "Send a space to the shell; three quick ones open the SPC menu instead."
+    "Send a space to the terminal; three quick ones open the SPC menu instead."
     (interactive)
     (let ((now (float-time)))
       (setq my/term-space-count (if (and (eq last-command 'my/term-space)
@@ -1014,9 +1023,9 @@ With nothing selected, switch to copy mode (read-only text: v, y, hjkl)."
                                   1)
             my/term-space-time now)
       (if (< my/term-space-count 3)
-          (term-send-raw-string " ")
+          (my/term-send " ")
         (setq my/term-space-count 0)
-        (term-send-raw-string "\177\177")  ; erase the two spaces already sent
+        (my/term-send "\177\177")  ; erase the two spaces already sent
         (setq unread-command-events
               (listify-key-sequence (kbd dotspacemacs-emacs-leader-key))))))
 

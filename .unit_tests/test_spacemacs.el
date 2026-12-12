@@ -86,7 +86,7 @@ must be among the states of that `evil-define-key'."
 (ert-deftest st-functions-defined ()
   (dolist (name '(my/eat-send-esc my/eat-paste my/term-mouse-menu my/claude-menu-p
                   my/eat-keep-screen-in-view my/eat-setup my/term-copy my/term-send-esc
-                  my/term-space my/term-here my/split-window-by-monitor
+                  my/term-space my/term-send my/term-here my/split-window-by-monitor
                   my/git-view-open my/git-view-quit my/startup-layout my/clip-log
                   my/claude-save-for-restart my/claude-resume-after-restart))
     (should (st-def 'defun name))))
@@ -97,7 +97,8 @@ must be among the states of that `evil-define-key'."
   (should (eq (st-key-command 'eat-mode-map [C-end] 'insert) 'eat-self-input))
   (should (eq (st-key-command 'eat-mode-map [C-home] 'insert) 'eat-self-input))
   (should (eq (st-key-command 'eat-mode-map "C-c C-j" 'insert) 'evil-normal-state))
-  (should (eq (st-key-command 'eat-mode-map "j" 'insert) 'my/eat-menu-down)))
+  (should (eq (st-key-command 'eat-mode-map "j" 'insert) 'my/eat-menu-down))
+  (should (eq (st-key-command 'eat-mode-map " " 'insert) 'my/term-space)))
 
 (ert-deftest st-terminal-mouse ()
   "Right-click opens the Copy/Paste menu; middle-click pastes nothing."
@@ -210,6 +211,29 @@ must be among the states of that `evil-define-key'."
     (should (string-match-p my/clip-secret-regexp secret)))
   (dolist (plain '("git since yesterday" "(defun my/term-here ())" "hello world"))
     (should-not (string-match-p my/clip-secret-regexp plain))))
+
+;;; 5b. Three quick spaces open the SPC menu
+
+(defvar dotspacemacs-emacs-leader-key)   ; dynamic, like `eat-terminal' above
+(ert-deftest st-triple-space-opens-menu-in-claude ()
+  "In Claude's terminal: two spaces go to Claude, the third erases them
+and presses the leader key instead."
+  (dolist (f '(my/term-send my/term-space))
+    (st-load 'defun f))
+  (st-load 'defvar 'my/term-space-count)
+  (st-load 'defvar 'my/term-space-time)
+  (let ((sent nil)
+        (eat-terminal 'fake)
+        (dotspacemacs-emacs-leader-key "M-m")
+        (unread-command-events nil)
+        (last-command nil))
+    (cl-letf (((symbol-function 'eat-term-send-string)
+               (lambda (_term s) (push s sent))))
+      (dotimes (_ 3)
+        (my/term-space)
+        (setq last-command 'my/term-space)))
+    (should (equal (reverse sent) '(" " " " "\177\177")))
+    (should (equal unread-command-events (listify-key-sequence (kbd "M-m"))))))
 
 ;;; 6. SPC q r brings Claude back
 

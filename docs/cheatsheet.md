@@ -36,7 +36,7 @@ previous file, `RET` open that line in the real file, `q` close
 | right-click | menu: **Copy** the selection / **Paste "preview…"** |
 | `C-y`, `C-S-v` | paste |
 | middle-click | nothing (no surprise pastes) |
-| `M-m` | the SPC menu while typing in Claude |
+| `SPC SPC SPC` (quick) or `M-m` | the SPC menu while typing in Claude |
 | `/exit` | end the Claude session |
 
 ## ansi-term (`SPC '`)
