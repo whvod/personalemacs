@@ -1120,34 +1120,305 @@ opens the real file."
       (kbd "RET")       #'diff-goto-source))
 
   ;; ---- Startup layout -----------------------------------------------------
-  ;; When Emacs starts without files: the window fills the left half of the
-  ;; screen, the Spacemacs home buffer is on top and ansi-term (SPC ') below.
-  (defun my/snap-frame-left (&optional frame)
-    "Make FRAME fill the left half of its monitor (panels excluded)."
-    (let* ((frame (or frame (selected-frame)))
-           (area (frame-monitor-workarea frame)) ; (x y width height)
-           (outer (alist-get 'outer-size (frame-geometry frame)))
-           ;; Title bar, borders, fringes and scroll bars around the text.
-           (extra-w (- (car outer) (frame-text-width frame)))
-           (extra-h (- (cdr outer) (frame-text-height frame))))
-      (set-frame-parameter frame 'fullscreen nil)
-      (set-frame-position frame (nth 0 area) (nth 1 area))
-      (set-frame-size frame
-                      (- (/ (nth 2 area) 2) extra-w)
-                      (- (nth 3 area) extra-h)
-                      t)))
+  ;; When Emacs starts without files, the frame is maximized and split in four:
+  ;;   +--------------------+--------------------+
+  ;;   | Claude             | file explorer      |
+  ;;   +--------------------+--------------------+
+  ;;   | terminal (SPC ')   | editor             |
+  ;;   +--------------------+--------------------+
+  ;; The cursor starts in the explorer: RET opens a file in the editor, a
+  ;; shows Claude for the project under the cursor (started if needed).
+  ;;
+  ;; Which project they all open in is picked at startup:
+  ;;   1. The newest file in recent files (SPC f r). It wins by default.
+  ;;   2. The folder ansi-term was in when Emacs closed. It wins only if it is
+  ;;      in another git repo, and that repo changed (a commit, or a file
+  ;;      edited or added) after the recent file was last saved.
+  ;; Claude only hears about files inside its own folder, so it starts at the
+  ;; root of that project with the file open in the editor.
+
+  ;; The shell reports each new folder to ansi-term (see .zshrc); save it.
+  (defvar my/term-dir-file
+    (expand-file-name "last-term-dir.eld" spacemacs-cache-directory)
+    "The folder ansi-term was last in, read at the next start.")
+  (defun my/term-remember-dir (&rest _)
+    "Save the terminal's folder when the shell reports a new one."
+    (when (and (derived-mode-p 'term-mode)
+               (not (file-remote-p default-directory)))
+      (let ((dir (expand-file-name default-directory)))
+        (unless (equal dir (get 'my/term-remember-dir 'saved))
+          (put 'my/term-remember-dir 'saved dir)
+          (ignore-errors
+            (with-temp-file my/term-dir-file (prin1 dir (current-buffer))))))))
+  (advice-add 'term-handle-ansi-terminal-messages :after #'my/term-remember-dir)
+
+  (defun my/saved-term-dir ()
+    "The folder ansi-term was in when Emacs closed, if it still exists."
+    (let ((dir (ignore-errors
+                 (with-temp-buffer
+                   (insert-file-contents my/term-dir-file)
+                   (read (current-buffer))))))
+      (and (stringp dir) (not (file-remote-p dir)) (file-directory-p dir) dir)))
+
+  (defun my/real-recent-file (files)
+    "First of FILES that still exists and isn't one of Emacs's own files."
+    (cl-find-if (lambda (f)
+                  (and (not (file-remote-p f))
+                       (file-regular-p f)
+                       (not (file-in-directory-p f user-emacs-directory))))
+                files))
+
+  (defun my/project-root (path)
+    "Root of PATH's project, the folder Claude would use; else PATH's folder."
+    (let ((dir (file-name-as-directory
+                (expand-file-name (if (file-directory-p path)
+                                      path
+                                    (file-name-directory path))))))
+      (if-let ((project (project-current nil dir)))
+          (expand-file-name (project-root project))
+        dir)))
+
+  (defun my/git-root (dir)
+    "Top folder of the git repo DIR is in; nil if none, or if it's the home folder."
+    (let ((root (locate-dominating-file dir ".git")))
+      (and root
+           (not (file-equal-p root "~"))
+           (file-name-as-directory (expand-file-name root)))))
+
+  (defun my/repo-changed-after-p (root time)
+    "Non-nil if git repo ROOT changed after TIME: a commit, or a file
+edited or added (staged or not; files git ignores don't count)."
+    (let ((default-directory root))
+      (or (time-less-p
+           time (string-to-number
+                 (or (car (process-lines-ignore-status
+                           "git" "log" "-1" "--format=%ct"))
+                     "0")))
+          (cl-some
+           (lambda (line)
+             ;; "XY path", or "XY old -> new" for a rename.
+             (when (> (length line) 3)
+               (let* ((path (substring line 3))
+                      (path (car (last (split-string path " -> "))))
+                      (attrs (file-attributes path)))
+                 (and attrs
+                      (time-less-p time (file-attribute-modification-time attrs))))))
+           (process-lines-ignore-status
+            "git" "status" "--porcelain" "--untracked-files=all")))))
+
+  (defun my/startup-pick (recent-files term-dir)
+    "Where the startup layout opens, from RECENT-FILES (newest first) and the
+folder TERM-DIR ansi-term was last in. A plist:
+  :root     Claude's and the explorer's folder
+  :file     the file for the editor, or nil (then the editor shows :root)
+  :term-dir the terminal's folder
+  :why      a few words on why"
+    (let* ((file (my/real-recent-file recent-files))
+           (file-root (and file (my/project-root file)))
+           (term-root (and term-dir (my/git-root term-dir)))
+           (term-wins
+            (and term-root
+                 (or (not file)
+                     (and (not (file-equal-p file-root term-root))
+                          (my/repo-changed-after-p
+                           term-root (file-attribute-modification-time
+                                      (file-attributes file)))))))
+           (root (cond (term-wins term-root)
+                       (file-root)
+                       (term-dir (file-name-as-directory (expand-file-name term-dir)))
+                       (t (expand-file-name "~/")))))
+      (list :root root
+            :file (if term-wins
+                      (my/real-recent-file
+                       (cl-remove-if-not (lambda (f) (file-in-directory-p f root))
+                                         recent-files))
+                    file)
+            :term-dir (if (and term-dir (file-in-directory-p term-dir root))
+                          (file-name-as-directory (expand-file-name term-dir))
+                        root)
+            :why (cond ((and term-wins file)
+                        (format "the terminal's repo changed after %s was saved"
+                                (file-name-nondirectory file)))
+                       (term-wins "the terminal's folder (no recent files)")
+                       (file (format "newest recent file, %s"
+                                     (file-name-nondirectory file)))
+                       (term-dir "the terminal's folder")
+                       (t "nothing to go on")))))
+
+  (defun my/startup-pick-now ()
+    "`my/startup-pick' for this machine: recent files and the saved terminal folder."
+    (require 'recentf)
+    (unless recentf-list (recentf-load-list))
+    (my/startup-pick recentf-list (my/saved-term-dir)))
+
+  (defun my/show-in (window)
+    "A `display-buffer' action that puts the buffer in WINDOW, which stays
+dedicated if it was."
+    (list (lambda (buffer _alist)
+            (let ((dedicated (window-dedicated-p window)))
+              (set-window-buffer window buffer)
+              (set-window-dedicated-p window dedicated))
+            window)))
+
+  (defun my/claude-window ()
+    "The layout's Claude window, if it is still there."
+    (cl-find-if (lambda (w) (eq (window-parameter w 'my/role) 'claude))
+                (window-list nil 'nomini)))
+
+  (defun my/claude-session-in (root)
+    "A running Claude whose folder is ROOT, or nil."
+    (cl-find-if (lambda (s)
+                  (and (buffer-live-p (claude-code-ide-mcp-session-buffer s))
+                       (file-equal-p (claude-code-ide-mcp-session-project-dir s) root)))
+                (claude-code-ide-mcp--active-sessions)))
+
+  (defun my/claude-call-showing (where fn)
+    "Call FN, with any Claude window it opens going to WHERE: a window,
+`side' for Claude's usual side window, or nil for out of sight."
+    (let ((claude-code-ide-use-side-window
+           (and (eq where 'side) claude-code-ide-use-side-window))
+          (claude-code-ide-focus-on-open
+           (and (eq where 'side) claude-code-ide-focus-on-open))
+          (display-buffer-overriding-action
+           (cond ((windowp where) (my/show-in where))
+                 ((null where) '(display-buffer-no-window (allow-no-window . t)))
+                 (t display-buffer-overriding-action))))
+      (funcall fn)))
+
+  (defun my/claude-start (dir &optional resume-id where)
+    "Start Claude in DIR, going back to conversation RESUME-ID if given.
+WHERE is as in `my/claude-call-showing'."
+    (require 'claude-code-ide)
+    (let ((default-directory (file-name-as-directory dir))
+          (claude-code-ide-cli-extra-flags
+           (if resume-id
+               (string-trim (concat claude-code-ide-cli-extra-flags
+                                    " --resume " (shell-quote-argument resume-id)))
+             claude-code-ide-cli-extra-flags)))
+      ;; A second Claude in the same folder would ask for a name: auto-number.
+      (cl-letf (((symbol-function 'claude-code-ide--read-instance-name)
+                 (lambda (dir &rest _) (claude-code-ide--auto-instance-name dir))))
+        (condition-case err
+            (my/claude-call-showing where #'claude-code-ide--start-session)
+          (error (message "Couldn't start Claude in %s: %s"
+                          dir (error-message-string err)))))))
+
+  (defun my/claude-boot (window root)
+    "Show Claude for ROOT in WINDOW. Right after SPC q r, bring back the saved
+conversations instead: the one in ROOT (else the first) in WINDOW, the
+others running out of sight (SPC a c t shows them)."
+    (let* ((saved (my/claude-read-restart-file))
+           (main (or (cl-find-if (lambda (s) (file-equal-p (car s) root)) saved)
+                     (car saved))))
+      (dolist (s saved)
+        (unless (eq s main) (my/claude-start (car s) (cadr s) nil)))
+      (if main
+          (my/claude-start (car main) (cadr main) window)
+        (my/claude-start root nil window))))
+
+  ;; Claude hears about the buffer you're in, and only once you move in it.
+  ;; With the cursor in the explorer it would hear about nothing, so when a
+  ;; Claude connects, and you aren't in one of its files, tell it about the
+  ;; file showing in the editor (or the last window used with one of its files).
+  (defun my/claude-editor-window (root)
+    "The window whose file Claude in ROOT should hear about, or nil."
+    (cl-find-if (lambda (w)
+                  (let ((f (buffer-file-name (window-buffer w))))
+                    (and f (file-in-directory-p f root))))
+                (sort (window-list nil 'nomini)
+                      (lambda (a b)
+                        (or (eq (window-parameter a 'my/role) 'editor)
+                            (and (not (eq (window-parameter b 'my/role) 'editor))
+                                 (> (window-use-time a) (window-use-time b))))))))
+
+  (defun my/claude-share-editor-file (session)
+    "Tell Claude SESSION about the editor's file, unless you're in one of its files."
+    (when (claude-code-ide-mcp-session-client session)
+      (let* ((root (claude-code-ide-mcp-session-project-dir session))
+             (here (buffer-file-name (window-buffer (selected-window))))
+             (win (my/claude-editor-window root)))
+        (when (and win (not (and here (file-in-directory-p here root))))
+          (with-selected-window win
+            (claude-code-ide-mcp-server-update-last-active-buffer
+             (claude-code-ide-mcp-session-session-id session) (current-buffer))
+            (claude-code-ide-mcp--send-selection-for-project root))))))
+
+  (defun my/claude-on-connect (session &rest _)
+    ;; A moment later: right at connect, Claude isn't listening yet.
+    (run-with-timer 1 nil #'my/claude-share-editor-file session))
+  (advice-add 'claude-code-ide-mcp--on-open :after #'my/claude-on-connect)
+
+  ;; In the explorer: a shows Claude for the folder under the cursor. Claude
+  ;; can't move, so it is the Claude already running there, or a new one;
+  ;; the one it replaces keeps running (SPC a c t). The folder used is the
+  ;; project's root, since Claude only hears about files inside its folder.
+  (defun my/claude-here ()
+    "Show Claude for the project of the file or folder under the cursor."
+    (interactive)
+    (require 'claude-code-ide)
+    (let* ((btn (treemacs-current-button))
+           (path (and btn (treemacs-button-get btn :path))))
+      (unless (stringp path) (user-error "Put the cursor on a file or folder"))
+      (let* ((root (my/project-root path))
+             (where (or (my/claude-window) 'side))
+             (session (my/claude-session-in root)))
+        (if (not session)
+            (my/claude-start root nil where)
+          (my/claude-call-showing
+           where (lambda ()
+                   (claude-code-ide--display-buffer-in-side-window
+                    (claude-code-ide-mcp-session-buffer session))))
+          (my/claude-share-editor-file session))
+        (message "Claude: %s" (abbreviate-file-name root)))))
+  (with-eval-after-load 'treemacs
+    (define-key treemacs-mode-map (kbd "a") #'my/claude-here))
+  (with-eval-after-load 'treemacs-evil
+    (define-key evil-treemacs-state-map (kbd "a") #'my/claude-here))
+
+  (defun my/ide-layout (pick)
+    "Split the frame into Claude, terminal, explorer and editor, in PICK's
+project (see `my/startup-pick'). Leaves the cursor in the explorer."
+    (let* ((root (plist-get pick :root))
+           (claude-win (selected-window))
+           (explorer-win (split-window claude-win nil 'right))
+           (term-win (split-window claude-win nil 'below))
+           (editor-win (split-window explorer-win nil 'below)))
+      (set-window-parameter claude-win 'my/role 'claude)
+      (set-window-parameter editor-win 'my/role 'editor)
+      ;; The editor first: its file is what Claude hears about on connecting.
+      (with-selected-window editor-win
+        (if (plist-get pick :file)
+            (find-file (plist-get pick :file))
+          (dired root)))
+      (with-selected-window term-win
+        (let ((default-directory (plist-get pick :term-dir)))
+          (my/term-here)))
+      (with-selected-window explorer-win
+        (let ((default-directory root)
+              (display-buffer-overriding-action (my/show-in explorer-win)))
+          (condition-case err
+              (treemacs-add-and-display-current-project-exclusively)
+            (error (message "The explorer didn't open: %s"
+                            (error-message-string err))))))
+      ;; Other buffers (help, magit, ...) open in the editor, not over these.
+      (dolist (w (list claude-win term-win explorer-win))
+        (set-window-dedicated-p w 'my/ide))
+      (my/claude-boot claude-win root)
+      (select-window explorer-win)
+      (message "Opened in %s: %s"
+               (abbreviate-file-name root) (plist-get pick :why))))
 
   (defvar my/startup-layout-done nil
     "Non-nil once the startup layout ran, so reloading the config skips it.")
   (defun my/startup-layout ()
-    "Snap the frame left and open ansi-term under the Spacemacs home buffer."
+    "Maximize the frame and split it into Claude, terminal, explorer and editor."
     (unless my/startup-layout-done
       (setq my/startup-layout-done t)
       (when (and (display-graphic-p)
                  (one-window-p)
                  (equal (buffer-name) (bound-and-true-p spacemacs-buffer-name)))
-        (my/snap-frame-left)
-        (spacemacs/default-pop-shell))))
+        (set-frame-parameter nil 'fullscreen 'maximized)
+        (my/ide-layout (my/startup-pick-now)))))
   ;; Wait until startup is over and the home buffer is showing.
   (run-with-idle-timer 0.5 nil #'my/startup-layout)
 
@@ -1199,19 +1470,10 @@ opens the real file."
         (when (< age 300) sessions))))
 
   (defun my/claude-resume-after-restart ()
+    "Bring back the saved Claudes in side windows (when the startup layout,
+which does this itself, didn't run)."
     (dolist (s (my/claude-read-restart-file))
-      (require 'claude-code-ide)
-      (let ((default-directory (file-name-as-directory (car s)))
-            (claude-code-ide-cli-extra-flags
-             (string-trim (concat claude-code-ide-cli-extra-flags
-                                  " --resume " (shell-quote-argument (cadr s))))))
-        ;; A second Claude in the same folder would ask for a name: auto-number.
-        (cl-letf (((symbol-function 'claude-code-ide--read-instance-name)
-                   (lambda (dir &rest _) (claude-code-ide--auto-instance-name dir))))
-          (condition-case err
-              (claude-code-ide--start-session)
-            (error (message "Couldn't bring back Claude in %s: %s"
-                            (car s) (error-message-string err))))))))
+      (my/claude-start (car s) (cadr s) 'side)))
   ;; After the startup layout (0.5 s) has put its windows in place.
   (run-with-idle-timer 2 nil #'my/claude-resume-after-restart)
 

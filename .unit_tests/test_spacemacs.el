@@ -88,7 +88,9 @@ must be among the states of that `evil-define-key'."
                   my/eat-keep-screen-in-view my/eat-setup my/term-copy my/term-send-esc
                   my/term-space my/term-send my/term-here my/split-window-by-monitor
                   my/git-view-open my/git-view-quit my/startup-layout my/clip-log
-                  my/claude-save-for-restart my/claude-resume-after-restart))
+                  my/claude-save-for-restart my/claude-resume-after-restart
+                  my/term-remember-dir my/startup-pick my/ide-layout my/claude-boot
+                  my/claude-here my/claude-share-editor-file))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -252,5 +254,143 @@ and presses the leader key instead."
     (set-file-times my/claude-restart-file (time-subtract nil 600))
     (should-not (my/claude-read-restart-file))
     (should-not (file-exists-p my/claude-restart-file))))
+
+;;; Startup layout: which project it opens in
+
+(defvar my/term-dir-file)
+
+(defun st-git (dir &rest args)
+  "Run git ARGS in DIR, with a fixed name and email."
+  (let ((default-directory dir))
+    (apply #'call-process "git" nil nil nil
+           "-c" "user.name=t" "-c" "user.email=t@t" args)))
+
+(defun st-commit-old (dir file)
+  "Add FILE in repo DIR and commit it, dated 2001."
+  (st-git dir "add" file)
+  (let ((process-environment
+         (append '("GIT_AUTHOR_DATE=@1000000000 +0000"
+                   "GIT_COMMITTER_DATE=@1000000000 +0000")
+                 process-environment)))
+    (st-git dir "commit" "-q" "-m" file)))
+
+(defun st-old-repo (dir)
+  "Make DIR a git repo with one file and one commit, both a day old."
+  (make-directory dir t)
+  (st-git dir "init" "-q")
+  (with-temp-file (expand-file-name "old.txt" dir) (insert "old"))
+  (set-file-times (expand-file-name "old.txt" dir) (time-subtract nil 86400))
+  (st-commit-old dir "old.txt")
+  (file-name-as-directory dir))
+
+(defmacro st-with-repos (&rest body)
+  "Run BODY with repos A and B (unchanged for a day), file A/a.txt saved an
+hour ago, folder B/sub, and the startup-pick functions loaded."
+  (declare (indent 0))
+  `(let* ((tmp (file-name-as-directory (make-temp-file "st-pick" t)))
+          (A (st-old-repo (expand-file-name "A" tmp)))
+          (B (st-old-repo (expand-file-name "B" tmp)))
+          (a-file (expand-file-name "a.txt" A))
+          (b-sub (file-name-as-directory (expand-file-name "sub" B))))
+     (dolist (f '(my/real-recent-file my/project-root my/git-root
+                  my/repo-changed-after-p my/startup-pick))
+       (st-load 'defun f))
+     (with-temp-file a-file (insert "a"))
+     (set-file-times a-file (time-subtract nil 3600))
+     (make-directory b-sub)
+     (unwind-protect (progn ,@body)
+       (delete-directory tmp t))))
+
+(ert-deftest st-startup-recent-file-wins-by-default ()
+  "The terminal's repo hasn't changed since the recent file: the file wins."
+  (st-with-repos
+    (let ((pick (my/startup-pick (list a-file) b-sub)))
+      (should (file-equal-p (plist-get pick :root) A))
+      (should (file-equal-p (plist-get pick :file) a-file))
+      ;; The terminal joins the project instead of staying in B.
+      (should (file-equal-p (plist-get pick :term-dir) A)))))
+
+(ert-deftest st-startup-terminal-wins-when-its-repo-changed ()
+  "A file edited in the terminal's repo after the recent file: B wins."
+  (st-with-repos
+    (with-temp-file (expand-file-name "new.c" b-sub) (insert "int x;"))
+    (let ((pick (my/startup-pick (list a-file) b-sub)))
+      (should (file-equal-p (plist-get pick :root) B))
+      (should-not (plist-get pick :file))          ; no recent file in B
+      (should (file-equal-p (plist-get pick :term-dir) b-sub))
+      (should (string-match-p "terminal" (plist-get pick :why))))
+    ;; A recent file inside B goes in the editor.
+    (let* ((b-file (expand-file-name "old.txt" B))
+           (pick (my/startup-pick (list a-file b-file) b-sub)))
+      (should (file-equal-p (plist-get pick :file) b-file)))))
+
+(ert-deftest st-startup-terminal-wins-on-a-new-commit ()
+  (st-with-repos
+    (st-git B "commit" "-q" "--allow-empty" "-m" "now")
+    (should (file-equal-p (plist-get (my/startup-pick (list a-file) B) :root) B))))
+
+(ert-deftest st-startup-ignored-files-dont-count ()
+  "Build output git ignores is not a change."
+  (st-with-repos
+    (with-temp-file (expand-file-name ".gitignore" B) (insert "*.o\n"))
+    (set-file-times (expand-file-name ".gitignore" B) (time-subtract nil 86400))
+    (st-commit-old B ".gitignore")
+    (with-temp-file (expand-file-name "x.o" B) (insert "obj"))
+    (should (file-equal-p (plist-get (my/startup-pick (list a-file) B) :root) A))))
+
+(ert-deftest st-startup-same-repo-keeps-terminal-folder ()
+  (st-with-repos
+    (let* ((a-sub (file-name-as-directory (expand-file-name "src" A)))
+           (_ (make-directory a-sub))
+           (pick (my/startup-pick (list a-file) a-sub)))
+      (should (file-equal-p (plist-get pick :root) A))
+      (should (file-equal-p (plist-get pick :term-dir) a-sub)))))
+
+(ert-deftest st-startup-skips-gone-and-emacs-files ()
+  "Deleted files and Emacs's own files are skipped in recent files."
+  (st-with-repos
+    (let* ((user-emacs-directory (file-name-as-directory (expand-file-name "emacsd" tmp)))
+           (own (expand-file-name "session.123" user-emacs-directory)))
+      (make-directory user-emacs-directory)
+      (with-temp-file own (insert "x"))
+      (let ((pick (my/startup-pick (list own (expand-file-name "gone.txt" A) a-file) nil)))
+        (should (file-equal-p (plist-get pick :file) a-file))))))
+
+(ert-deftest st-startup-terminal-outside-git-never-wins ()
+  "A terminal folder outside any repo (e.g. home) doesn't compete."
+  (st-with-repos
+    (let ((plain (file-name-as-directory (expand-file-name "plain" tmp))))
+      (make-directory plain)
+      (with-temp-file (expand-file-name "new" plain) (insert "x"))
+      (should (file-equal-p (plist-get (my/startup-pick (list a-file) plain) :root) A))
+      ;; With no recent files at all, it's still used.
+      (should (file-equal-p (plist-get (my/startup-pick nil plain) :root) plain)))))
+
+(ert-deftest st-term-folder-saved-and-read-back ()
+  (st-load 'defun 'my/term-remember-dir)
+  (st-load 'defun 'my/saved-term-dir)
+  (let ((my/term-dir-file (make-temp-file "term-dir" nil ".eld"))
+        (dir (file-name-as-directory (make-temp-file "term-cwd" t))))
+    (unwind-protect
+        (with-temp-buffer
+          (setq major-mode 'term-mode
+                default-directory dir)
+          (my/term-remember-dir "ignored message")
+          (should (equal (my/saved-term-dir) dir))
+          ;; Only terminals count.
+          (setq major-mode 'fundamental-mode default-directory "/")
+          (put 'my/term-remember-dir 'saved nil)
+          (my/term-remember-dir)
+          (should (equal (my/saved-term-dir) dir))
+          ;; A folder that's gone is not used.
+          (delete-directory dir)
+          (should-not (my/saved-term-dir)))
+      (delete-file my/term-dir-file))))
+
+(ert-deftest st-explorer-a-shows-claude ()
+  (should (cl-find-if (lambda (f) (and (eq (nth 1 f) 'evil-treemacs-state-map)
+                                       (equal (nth 2 f) '(kbd "a"))
+                                       (eq (st-unquote (nth 3 f)) 'my/claude-here)))
+                      (st-find 'define-key))))
 
 ;;; test_spacemacs.el ends here
