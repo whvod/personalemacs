@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
-"""Set up a fresh Linux Mint (22.x) machine as this one: zsh + oh-my-zsh,
-Emacs + Spacemacs, Vim + Vundle, Claude Code, TeX Live, fonts, git aliases,
-and the dotfiles in home/ linked into ~.
+"""Set up a fresh machine as this one.
+
+Linux Mint 22 / Ubuntu 24.04: zsh + oh-my-zsh, Emacs + Spacemacs, Vim +
+Vundle, Claude Code, TeX Live, fonts, git aliases, Code Composer Studio
+(C2000), and the dotfiles in home/ linked into ~.
+
+Windows 10/11: installs WSL2 with Ubuntu 24.04 and runs this same Linux
+setup inside it (Emacs opens in a normal window through WSLg), then
+installs Code Composer Studio natively on Windows, where USB debug probes
+just work. Run from an Administrator PowerShell.
 
     python3 setup/setup.py --dry-run     # show what would happen, change nothing
     python3 setup/setup.py               # do it (asks for sudo / your password)
     python3 setup/setup.py --list        # the steps, and which are done
     python3 setup/setup.py --only links,git
     python3 setup/setup.py --skip latex  # TeX Live is ~5 GB and takes a while
+    python3 setup/setup.py --os windows --dry-run   # preview another system's plan
 
 Every step checks first and skips itself when it's already done, so running
 this again is safe. Files it would replace in ~ are moved to
@@ -18,8 +26,9 @@ docs/setup.md explains each step and how to do it by hand.
 """
 
 import argparse
+import hashlib
 import os
-import pwd
+import platform
 import re
 import shutil
 import subprocess
@@ -28,10 +37,11 @@ import tarfile
 import tempfile
 import time
 import urllib.request
-from pathlib import Path
+import zipfile
+from pathlib import Path, PureWindowsPath
 
 REPO = Path(__file__).resolve().parent.parent
-HOME = Path(os.environ["HOME"])
+HOME = Path(os.environ.get("HOME") or Path.home())
 # git/aliases.gitconfig, home/.zshrc and home/.spacemacs refer to the repo
 # by this path.
 REPO_HOME = HOME / "git" / "personalemacs"
@@ -63,6 +73,38 @@ CTAN_MIRRORS = ["https://mirrors.mit.edu/CTAN", "https://ctan.math.illinois.edu"
                 "https://ftp.fau.de/ctan"]
 TLNET = "/systems/texlive/tlnet"
 
+# Code Composer Studio 12.8.1 with C2000 (PF_C28) support only.
+CCS_VERSION = "12.8.1.00005"
+CCS_BASE = ("https://dr-download.ti.com/software-development/"
+            "ide-configuration-compiler-or-debugger/MD-J1VdearkvK/12.8.1/")
+CCS_LINUX = {"file": f"CCS{CCS_VERSION}_linux-x64.tar.gz", "size": 1351624099,
+             # what TI's server sent on 2026-12-12; TI's download page lists its own
+             "sha256": "7994924d77d33278d2f6f2bcef374b6180643d3d16cc16f8500215a51ccf24a0"}
+CCS_WINDOWS = {"file": f"CCS{CCS_VERSION}_win64.zip", "size": 1382867969, "sha256": None}
+CCS_COMPONENTS = "PF_C28"
+# CCS needs these on Ubuntu 24.04 (TI's Linux host support page). libtinfo5
+# is gone from 24.04, so it comes from 22.04 (jammy-updates), checked against
+# the hash in Ubuntu's package index.
+CCS_APT = ["libc6-i386", "libusb-0.1-4"]
+LIBTINFO5 = {"url": "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/"
+                    "libtinfo5_6.3-2ubuntu0.4_amd64.deb",
+             "sha256": "ced0914b02b9ea9b1a221c1d273eb454dbb2630a9a2976043044a99be5495a28"}
+
+WSL_DISTRO = "Ubuntu-24.04"   # what Mint 22 is built on
+REPO_URL = "https://github.com/whvod/personalemacs.git"
+
+
+def in_wsl():
+    try:
+        return "microsoft" in Path("/proc/version").read_text().lower()
+    except OSError:
+        return False
+
+
+class RebootNeeded(Exception):
+    pass
+
+
 # A line in an old ~/.zshrc that sets a secret: moved to ~/.secrets.zsh.
 SECRET_LINE = re.compile(
     r"^\s*export\s+[A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z0-9_]*=")
@@ -76,8 +118,10 @@ SECRETS_TEMPLATE = """\
 
 
 class Setup:
-    def __init__(self, dry_run):
+    def __init__(self, dry_run, os_name, skip=()):
         self.dry_run = dry_run
+        self.os = os_name          # "linux" or "windows"
+        self.skip = list(skip)     # passed on to the Linux setup inside WSL
         self.backup_dir = HOME / ".dotfiles-backup" / time.strftime("%Y%m%d-%H%M%S")
 
     # ---- helpers ------------------------------------------------------------
@@ -102,7 +146,40 @@ class Setup:
         self.say(f"download {url}")
         dest.parent.mkdir(parents=True, exist_ok=True)
         with urllib.request.urlopen(url, timeout=60) as r, open(dest, "wb") as f:
-            shutil.copyfileobj(r, f)
+            total = int(r.headers.get("Content-Length") or 0)
+            done, shown = 0, -1
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                done += len(chunk)
+                if total > 50_000_000 and done * 10 // total != shown:
+                    shown = done * 10 // total
+                    self.say(f"  {shown * 10}%  ({done >> 20} of {total >> 20} MB)")
+
+    @staticmethod
+    def sha256(path):
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def fetch_checked(self, url, dest, size=None, sha256=None):
+        """Download URL to DEST unless a good copy is already there; check
+        its size and hash. Big installers are kept, so a rerun skips this."""
+        def good():
+            return (dest.exists() and (size is None or dest.stat().st_size == size)
+                    and (sha256 is None or self.sha256(dest) == sha256))
+        if not self.dry_run and good():
+            self.say(f"using the copy already in {dest}")
+            return
+        self.download(url, dest)
+        if self.dry_run:
+            self.say("would check its size" + (" and SHA-256" if sha256 else ""))
+            return
+        if not good():
+            dest.unlink(missing_ok=True)
+            raise OSError(f"{dest.name}: size or SHA-256 doesn't match; deleted it")
+        self.say("size" + (" and SHA-256" if sha256 else "") + " OK")
 
     def backup(self, path):
         """Move PATH (file, folder or link) aside into the backup folder."""
@@ -174,6 +251,7 @@ class Setup:
                      env={"RUNZSH": "no", "CHSH": "no"})
 
     def done_shell(self):
+        import pwd  # Unix only
         return pwd.getpwuid(os.getuid()).pw_shell.endswith("/zsh")
 
     def do_shell(self):
@@ -348,20 +426,139 @@ class Setup:
             self.run(["perl", str(installer), f"--profile={profile}",
                       f"--location={mirror}{TLNET}"], cwd=installer.parent)
 
+    # ---- Code Composer Studio ------------------------------------------------
+    def native(self):
+        """True when planning for the system this script is running on."""
+        return self.os == ("windows" if platform.system() == "Windows" else "linux")
+
+    def ccs_dirs(self):
+        if self.os == "windows":
+            drive = os.environ.get("SystemDrive", "C:") + "\\"
+            # PureWindowsPath so a preview from Linux prints C:\ti\ccs1281
+            return [PureWindowsPath(drive, "ti", "ccs1281")]
+        return [HOME / "ti" / "ccs1281", Path("/opt/ti/ccs1281")]
+
+    def done_ccs(self):
+        if not self.native():
+            return False
+        if self.os == "linux" and in_wsl():
+            return True    # CCS goes on Windows itself (the windows run does it)
+        exe = "ccstudio.exe" if self.os == "windows" else "ccstudio"
+        return any(Path(d, "ccs", "eclipse", exe).exists() for d in self.ccs_dirs())
+
+    def do_ccs(self):
+        cache = HOME / "Downloads" / "ccs-12.8.1"
+        prefix = self.ccs_dirs()[0]
+        self.say(f"Code Composer Studio {CCS_VERSION}, C2000 only, into {prefix} "
+                 "(1.4 GB download)")
+        if self.os == "linux":
+            self.ccs_linux_deps(cache)
+            info = CCS_LINUX
+        else:
+            info = CCS_WINDOWS
+        archive = cache / info["file"]
+        self.fetch_checked(CCS_BASE + info["file"], archive, info["size"], info["sha256"])
+        setup_name = f"ccs_setup_{CCS_VERSION}" + (".exe" if self.os == "windows" else ".run")
+        if self.dry_run:
+            self.say(f"would unpack it and run {setup_name} --mode unattended "
+                     f"--prefix {prefix} --enable-components {CCS_COMPONENTS}")
+            if self.os == "linux":
+                self.say(f"would run: sudo {prefix}/ccs/install_scripts/install_drivers.sh")
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            if self.os == "linux":
+                with tarfile.open(archive) as tar:
+                    tar.extractall(tmp, filter="data")
+            else:
+                with zipfile.ZipFile(archive) as z:
+                    z.extractall(tmp)
+            installer = next(tmp.rglob(setup_name))
+            # As you, not root (TI's advice on Linux). On Windows the
+            # installer asks for permission to install the probe drivers.
+            self.run([str(installer), "--mode", "unattended", "--prefix", str(prefix),
+                      "--enable-components", CCS_COMPONENTS])
+        if self.os == "linux":
+            # USB permissions for XDS debug probes (udev rules).
+            self.run(["sudo", str(Path(prefix, "ccs", "install_scripts", "install_drivers.sh"))])
+            self.say("unplug and replug the board so the new USB rules apply")
+
+    def ccs_linux_deps(self, cache):
+        missing = [p for p in CCS_APT if not self.apt_installed(p)]
+        if missing:
+            self.run(["sudo", "apt-get", "install", "-y", *missing])
+        if not self.apt_installed("libtinfo5"):
+            deb = cache / LIBTINFO5["url"].rsplit("/", 1)[1]
+            self.fetch_checked(LIBTINFO5["url"], deb, sha256=LIBTINFO5["sha256"])
+            self.run(["sudo", "apt-get", "install", "-y", str(deb)])
+
+    @staticmethod
+    def apt_installed(pkg):
+        try:
+            r = subprocess.run(["dpkg-query", "-W", "-f=${Status}", pkg],
+                               capture_output=True, text=True)
+        except OSError:
+            return False
+        return "install ok installed" in r.stdout
+
+    # ---- Windows: WSL ---------------------------------------------------------
+    @staticmethod
+    def wsl(*args):
+        """Run wsl.exe; its own output is UTF-16. None if there's no wsl.exe."""
+        try:
+            r = subprocess.run(["wsl.exe", *args], capture_output=True)
+        except OSError:
+            return None
+        out = r.stdout
+        text = out.decode("utf-16-le", "ignore") if b"\x00" in out else out.decode(errors="ignore")
+        return r.returncode, text.replace("\x00", "")
+
+    def done_wsl(self):
+        r = self.wsl("--list", "--quiet")
+        return bool(r) and r[0] == 0 and WSL_DISTRO in r[1].split()
+
+    def do_wsl(self):
+        self.say(f"installs WSL2 and {WSL_DISTRO}; needs an Administrator terminal")
+        self.run(["wsl.exe", "--install", "--distribution", WSL_DISTRO])
+        if not self.dry_run:
+            raise RebootNeeded(
+                f"Restart Windows if it asks. Then open {WSL_DISTRO} from the Start menu once to\n"
+                "pick a Linux username and password, and run this script again.")
+
+    def linux_setup_cmd(self):
+        skip = ",".join(["ccs", *[s for s in self.skip if s != "ccs"]])
+        return ("sudo apt-get update && sudo apt-get install -y git python3 && "
+                f"{{ [ -d ~/git/personalemacs ] || git clone {REPO_URL} ~/git/personalemacs; }} && "
+                f"python3 ~/git/personalemacs/setup/setup.py --skip {skip}")
+
+    def done_linux_setup(self):
+        r = self.wsl("--distribution", WSL_DISTRO, "--", "sh", "-c",
+                     "test -L ~/.spacemacs && test -e ~/.emacs.d/core/core-spacemacs.el")
+        return bool(r) and r[0] == 0
+
+    def do_linux_setup(self):
+        self.say(f"runs this setup inside {WSL_DISTRO} (asks for your Linux password)")
+        self.run(["wsl.exe", "--distribution", WSL_DISTRO, "--", "bash", "-lc",
+                  self.linux_setup_cmd()])
+
+    # (name, systems it runs on, what it does)
     STEPS = [
-        ("repo-path", "the repo is at ~/git/personalemacs (paths in the config expect it)"),
-        ("apt", "system packages: git, zsh, vim, emacs, xclip, gh, build tools..."),
-        ("fonts", "Space Mono font in ~/.local/share/fonts"),
-        ("oh-my-zsh", "oh-my-zsh in ~/.oh-my-zsh (theme nebirhos ships with it)"),
-        ("shell", "zsh as your login shell"),
-        ("secrets", "~/.secrets.zsh for API keys (moves them out of an old ~/.zshrc)"),
-        ("links", "link home/* into ~ (.zshrc, .spacemacs, .vimrc, ...)"),
-        ("git", "git aliases included from ~/.gitconfig; repo's pre-push tests on"),
-        ("spacemacs", "Spacemacs (develop) cloned into ~/.emacs.d"),
-        ("vim", "Vundle and the Vim plugins from ~/.vimrc"),
-        ("claude", "Claude Code CLI (official installer)"),
-        ("texlab", "texlab, the LaTeX language server, in ~/.local/bin"),
-        ("latex", "TeX Live (big) in ~/texlive, programs in ~/.local/bin"),
+        ("wsl", "windows", f"WSL2 with {WSL_DISTRO} (restart Windows afterwards)"),
+        ("linux-setup", "windows", f"this repo's Linux setup, run inside {WSL_DISTRO}"),
+        ("repo-path", "linux", "the repo is at ~/git/personalemacs (paths in the config expect it)"),
+        ("apt", "linux", "system packages: git, zsh, vim, emacs, xclip, gh, build tools..."),
+        ("fonts", "linux", "Space Mono font in ~/.local/share/fonts"),
+        ("oh-my-zsh", "linux", "oh-my-zsh in ~/.oh-my-zsh (theme nebirhos ships with it)"),
+        ("shell", "linux", "zsh as your login shell"),
+        ("secrets", "linux", "~/.secrets.zsh for API keys (moves them out of an old ~/.zshrc)"),
+        ("links", "linux", "link home/* into ~ (.zshrc, .spacemacs, .vimrc, ...)"),
+        ("git", "linux", "git aliases included from ~/.gitconfig; repo's pre-push tests on"),
+        ("spacemacs", "linux", "Spacemacs (develop) cloned into ~/.emacs.d"),
+        ("vim", "linux", "Vundle and the Vim plugins from ~/.vimrc"),
+        ("claude", "linux", "Claude Code CLI (official installer)"),
+        ("texlab", "linux", "texlab, the LaTeX language server, in ~/.local/bin"),
+        ("latex", "linux", "TeX Live (big) in ~/texlive, programs in ~/.local/bin"),
+        ("ccs", "linux windows", "Code Composer Studio 12.8.1 for C2000 (on Windows itself, not in WSL)"),
     ]
 
     def check(self, name):
@@ -382,6 +579,16 @@ Next, by hand (each needs you):
 See docs/setup.md for details.
 """
 
+NEXT_STEPS_WINDOWS = f"""
+Next, by hand:
+  - open {WSL_DISTRO} from the Start menu, then inside it: claude (log in),
+    gh auth login && gh auth setup-git, and API keys in ~/.secrets.zsh
+  - start Emacs from inside {WSL_DISTRO} (emacs &); WSLg also puts it in the
+    Windows Start menu. The first start downloads Spacemacs's packages
+  - Code Composer Studio is in the Start menu
+See docs/setup.md for details.
+"""
+
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -389,9 +596,16 @@ def main(argv=None):
     p.add_argument("--list", action="store_true", help="list the steps and which are done")
     p.add_argument("--only", help="comma-separated steps to run")
     p.add_argument("--skip", help="comma-separated steps to leave out")
+    p.add_argument("--os", choices=["linux", "windows"],
+                   help="plan for this system (default: this machine's); with --dry-run "
+                        "you can preview another system's steps")
     args = p.parse_args(argv)
+    this_os = "windows" if platform.system() == "Windows" else "linux"
+    os_name = args.os or this_os
+    if os_name != this_os and not (args.dry_run or args.list):
+        p.error(f"this machine is {this_os}; --os {os_name} only works with --dry-run or --list")
 
-    names = [n for n, _ in Setup.STEPS]
+    names = [n for n, _, _ in Setup.STEPS]
     def parse(value):
         chosen = [s.strip() for s in value.split(",") if s.strip()] if value else []
         bad = [s for s in chosen if s not in names]
@@ -400,11 +614,13 @@ def main(argv=None):
         return chosen
     only, skip = parse(args.only), parse(args.skip)
 
-    s = Setup(dry_run=args.dry_run or args.list)
+    s = Setup(dry_run=args.dry_run or args.list, os_name=os_name, skip=skip)
     if args.dry_run:
-        print("DRY RUN: nothing will be changed.\n")
+        print(f"DRY RUN ({os_name}): nothing will be changed.\n")
     failed = []
-    for name, desc in Setup.STEPS:
+    for name, systems, desc in Setup.STEPS:
+        if os_name not in systems.split():
+            continue
         if (only and name not in only) or name in skip:
             continue
         done = s.check(name)
@@ -413,6 +629,9 @@ def main(argv=None):
             continue
         try:
             s.do(name)
+        except RebootNeeded as e:
+            print(f"\n{e}")
+            return 0
         except (subprocess.CalledProcessError, OSError) as e:
             print(f"    FAILED: {e}")
             failed.append(name)
@@ -423,7 +642,7 @@ def main(argv=None):
               "finished steps are skipped.")
         return 1
     if not args.dry_run:
-        print(NEXT_STEPS)
+        print(NEXT_STEPS_WINDOWS if os_name == "windows" else NEXT_STEPS)
     return 0
 
 

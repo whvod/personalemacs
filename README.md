@@ -1,7 +1,8 @@
 # personalemacs
 
 My whole Linux setup in one repo: Spacemacs (vim style) with Claude Code
-inside it, zsh + oh-my-zsh, Vim, custom git commands, LaTeX, and a few toys.
+inside it, zsh + oh-my-zsh, Vim, custom git commands, LaTeX, Code Composer
+Studio for C2000, and a few toys.
 Everything is tested on Linux Mint 22.3 with GNU Emacs 29.3.
 
 ## Set up a new machine
@@ -13,6 +14,8 @@ python3 ~/git/personalemacs/setup/setup.py --dry-run   # what it will do
 python3 ~/git/personalemacs/setup/setup.py             # do it
 ```
 
+On Windows the same setup runs inside WSL2, and Code Composer Studio
+installs natively: see [docs/setup.md#windows](docs/setup.md#windows).
 Step by step, and what to do by hand afterwards: [docs/setup.md](docs/setup.md).
 
 ## What's where

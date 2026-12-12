@@ -1,6 +1,7 @@
-# Setup: from a fresh Linux Mint to this machine
+# Setup: from a fresh machine to this one
 
 Tested on Linux Mint 22.3 (based on Ubuntu 24.04) with GNU Emacs 29.3.
+On Windows, see [Windows](#windows): the same Linux setup runs inside WSL2.
 
 ## The short way
 
@@ -23,6 +24,8 @@ it would replace is moved to `~/.dotfiles-backup/<date-time>/` first.
 python3 setup/setup.py --list            # which steps are done
 python3 setup/setup.py --only links,git  # just some steps
 python3 setup/setup.py --skip latex      # TeX Live is ~5 GB / 30-60 min
+python3 setup/setup.py --skip ccs        # no Code Composer Studio
+python3 setup/setup.py --os windows --dry-run   # preview the Windows plan
 ```
 
 The repo **must** live at `~/git/personalemacs`: the git aliases,
@@ -177,6 +180,74 @@ perl install-tl --profile=texlive.profile --location=$mirror/systems/texlive/tln
 ```
 
 Add packages later with `tlmgr install <name>`.
+
+### 14. ccs: Code Composer Studio 12.8.1 (C2000)
+
+Skipped if `~/ti/ccs1281` (or `/opt/ti/ccs1281`) already has CCS. TI tests
+CCS on Ubuntu up to 22.04; on 24.04 it works with three extra packages, one
+of which (`libtinfo5`) is gone from 24.04 and comes from 22.04:
+
+```sh
+sudo apt install -y libc6-i386 libusb-0.1-4
+cd ~/Downloads && curl -fsSLO http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.4_amd64.deb
+sha256sum libtinfo5_6.3-2ubuntu0.4_amd64.deb   # ced0914b...5495a28, from Ubuntu's package index
+sudo apt install -y ./libtinfo5_6.3-2ubuntu0.4_amd64.deb
+```
+
+Then the offline installer (1.35 GB), installed as you, not root, with only
+C2000 support (`PF_C28`; `./ccs_setup_*.run --help` lists the others):
+
+```sh
+mkdir -p ~/Downloads/ccs-12.8.1 && cd ~/Downloads/ccs-12.8.1
+curl -fLO https://dr-download.ti.com/software-development/ide-configuration-compiler-or-debugger/MD-J1VdearkvK/12.8.1/CCS12.8.1.00005_linux-x64.tar.gz
+sha256sum CCS12.8.1.00005_linux-x64.tar.gz      # compare with TI's download page
+tar -xzf CCS12.8.1.00005_linux-x64.tar.gz && cd CCS12.8.1.00005_linux-x64
+./ccs_setup_12.8.1.00005.run --mode unattended --prefix ~/ti/ccs1281 --enable-components PF_C28
+sudo ~/ti/ccs1281/ccs/install_scripts/install_drivers.sh   # USB rules for XDS debug probes
+```
+
+Unplug and replug the board after the driver script. Setup keeps the
+download in `~/Downloads/ccs-12.8.1/`, so a rerun doesn't fetch it again.
+It includes the C2000 compiler (`ccs/tools/compiler/ti-cgt-c2000_*`).
+
+## Windows
+
+Everything except Code Composer Studio runs inside WSL2 (Ubuntu 24.04,
+which Linux Mint 22 is built on): zsh, Emacs with Claude's terminal,
+ansi-term and xclip all need a Linux system. Emacs still opens as a normal
+window on the Windows desktop (WSLg). CCS installs on Windows itself,
+because USB debug probes work there without extra tools.
+
+In an **Administrator** PowerShell:
+
+```powershell
+winget install -e --id Python.Python.3.12
+# open a new Administrator PowerShell so python is on the PATH, then:
+curl.exe -fsSLO https://raw.githubusercontent.com/whvod/personalemacs/master/setup/setup.py
+python setup.py --dry-run
+python setup.py
+```
+
+On Windows the script needs only itself, not the whole repo. Its steps:
+
+1. **wsl**: `wsl --install --distribution Ubuntu-24.04`. Restart Windows if
+   it asks. Open Ubuntu 24.04 from the Start menu once to pick a Linux
+   username and password. Then run `python setup.py` again.
+2. **linux-setup**: inside Ubuntu, installs git, clones this repo to
+   `~/git/personalemacs` and runs `setup.py` there: every Linux step on this
+   page except `ccs`. It asks for your Linux password.
+3. **ccs**: downloads `CCS12.8.1.00005_win64.zip` (1.4 GB, size checked) and
+   runs `ccs_setup_12.8.1.00005.exe --mode unattended --prefix C:\ti\ccs1281
+   --enable-components PF_C28`. Skipped if `C:\ti\ccs1281` has CCS already.
+   The installer asks for permission to install the probe drivers.
+
+Afterwards, inside Ubuntu: `claude` to log in, `gh auth login`, keys in
+`~/.secrets.zsh`, then start `emacs &`. WSLg also puts Linux apps in the
+Windows Start menu.
+
+Not tested on a real Windows PC yet. GitHub Actions runs the Windows plan's
+dry run and `--list` on a Windows machine with every push, but installs
+nothing there.
 
 ## After the script
 

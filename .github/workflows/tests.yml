@@ -24,3 +24,23 @@ jobs:
 
       - name: Run .unit_tests
         run: .unit_tests/run.sh
+
+  # setup/setup.py on a real Windows machine: the WSL + native CCS plan,
+  # its dry run, and --list (WSL / CCS detection). Nothing is installed.
+  setup-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: setup.py --list and --dry-run
+        run: |
+          python setup/setup.py --list
+          python setup/setup.py --dry-run
+
+      - name: setup tests
+        run: python .unit_tests/test_setup.py
