@@ -30,7 +30,14 @@ along the way is in [learn/notes.md](learn/notes.md).
 
 ### git (`git/aliases.gitconfig`)
 
-Add `--stat` to any of these for just the files.
+Add `--stat` to any of these for just the files. In a terminal they open
+in Emacs, saved under `/tmp/git-view/` (`git/view.sh`): diffs in diff-mode
+with the commits and files listed on top, the summary as an Org outline.
+Piped (`git last | grep foo`) or with `GIT_VIEW=term`, they print as usual.
+
+In a git view: `TAB` / `S-TAB` next / previous hunk, `}` / `{` next /
+previous file, `RET` open that line in the real file, `q` close
+(org summary: `TAB` folds a section).
 
 | command | shows |
 |---|---|
@@ -57,6 +64,7 @@ Add `--stat` to any of these for just the files.
 
 | key | does |
 |---|---|
+| `SPC '` | terminal in this window; again to go back (`M-m '` from inside it) |
 | `Esc`, `C-r`, `C-w`... | go to the shell (zsh vi mode, history search) |
 | `SPC SPC SPC` or `M-m` | the SPC menu |
 | `C-S-c` | copy the selection (copy mode if nothing is selected) |

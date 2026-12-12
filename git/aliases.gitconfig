@@ -4,6 +4,10 @@
 # Where changes can be:
 #   edited files --git add--> staged --commit--> local commits --push--> GitHub (@{upstream})
 #
+# In a terminal, the output opens in Emacs (diffs in diff-mode, the summary
+# as an Org outline), saved under /tmp/git-view/. See git/view.sh.
+# Piped (git last | grep foo) or with GIT_VIEW=term, it prints as usual.
+#
 # Extra flags pass through to the git command underneath, e.g.
 #   --stat        files + how many lines changed
 #   --name-only   just the file names
@@ -15,11 +19,12 @@
 	# Everything GitHub doesn't have yet: unpushed commits AND uncommitted
 	# edits, as one diff against the branch on GitHub (as of the last fetch).
 	#   git unpushed          git unpushed --stat
-	unpushed = diff @{upstream}
+	unpushed = "!\"$HOME/git/personalemacs/git/view.sh\" unpushed diff \
+		--log @{upstream}..HEAD git diff @{upstream}"
 
 	# Only what's staged (git add-ed): exactly what the next commit will hold.
 	#   git staged            git staged --stat
-	staged = diff --cached
+	staged = "!\"$HOME/git/personalemacs/git/view.sh\" staged diff git diff --cached"
 
 	# What the last N commits changed, combined into one diff (default N=1).
 	# Uncommitted edits are not included.
@@ -30,7 +35,8 @@
 			''|*[!0-9]*) n=1 ;; \
 			*) n=$1; shift ;; \
 		esac; \
-		git diff \"HEAD~$n\" HEAD \"$@\"; \
+		\"$HOME/git/personalemacs/git/view.sh\" \"last-$n\" diff \
+			--log \"HEAD~$n..HEAD\" git diff \"HEAD~$n\" HEAD \"$@\"; \
 	}; f"
 
 	# Everything changed since a point in time, up to now (uncommitted edits
@@ -41,18 +47,14 @@
 		when=$1; shift; \
 		base=$(git rev-list -1 --before=\"$when\" HEAD); \
 		if [ -z \"$base\" ]; then echo \"no commit before $when\" >&2; return 1; fi; \
-		git diff \"$base\" \"$@\"; \
+		label=$(printf '%s' \"$when\" | tr -c 'A-Za-z0-9' '-'); \
+		\"$HOME/git/personalemacs/git/view.sh\" \"since-$label\" diff \
+			--log \"$base..HEAD\" git diff \"$base\" \"$@\"; \
 	}; f"
 
 	# One screen, no diffs: branch, ahead/behind GitHub (as of the last
-	# fetch), then staged / unstaged / untracked files and unpushed commits.
-	# Empty sections are left out.
+	# fetch), then staged / not staged / untracked files and unpushed
+	# commits. Empty sections are left out. See git/summary.sh.
 	#   git summary
-	summary = "!f() { \
-		git status -sb | head -n 1; \
-		section() { out=$(\"$@\"); [ -n \"$out\" ] && printf '\\n%s\\n%s\\n' \"$title\" \"$out\"; return 0; }; \
-		title='staged (next commit):'; section git diff --cached --stat; \
-		title='not staged:'; section git diff --stat; \
-		title='untracked (new files):'; section git ls-files --others --exclude-standard; \
-		title='unpushed commits:'; section git log --oneline @{upstream}..; \
-	}; f"
+	summary = "!\"$HOME/git/personalemacs/git/view.sh\" summary org \
+		\"$HOME/git/personalemacs/git/summary.sh\""

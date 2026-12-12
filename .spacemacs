@@ -1014,6 +1014,74 @@ With nothing selected, switch to copy mode (read-only text: v, y, hjkl)."
     (evil-define-key '(insert normal visual) eat-mode-map
       (kbd "C-S-c") #'my/term-copy))
 
+  ;; ---- SPC ' : the terminal in this window --------------------------------
+  ;; SPC ' used to pop the terminal up across the whole bottom of the frame.
+  ;; Now it takes over the window you're in (e.g. the half you just made
+  ;; with SPC w - or SPC w /); SPC ' again goes back to what was there.
+  ;; If the terminal is already showing in another window, it moves there.
+  ;; From inside the terminal, use M-m ' (or SPC SPC SPC ').
+  (defvar my/term-return-window nil
+    "Window SPC ' jumped from to reach a terminal shown elsewhere.")
+  (defun my/term-here ()
+    "Show the terminal in the selected window, or go back from it."
+    (interactive)
+    (if (derived-mode-p 'term-mode)
+        (if (window-live-p my/term-return-window)
+            (select-window (prog1 my/term-return-window
+                             (setq my/term-return-window nil)))
+          (switch-to-prev-buffer))
+      (setq my/term-return-window nil)
+      (let* ((buf (get-buffer "*Default-ansi-term-1*"))
+             (win (and buf (get-buffer-window buf))))
+        (cond (win (setq my/term-return-window (selected-window))
+                   (select-window win))
+              ((and buf (get-buffer-process buf)) (switch-to-buffer buf))
+              (t (when buf (kill-buffer buf))
+                 (ansi-term (or (bound-and-true-p shell-pop-term-shell)
+                                shell-file-name)
+                            "Default-ansi-term-1")))
+        (evil-insert-state))))
+  (spacemacs/set-leader-keys "'" #'my/term-here)
+
+  ;; New windows open side by side, not top/bottom, while the monitor is
+  ;; landscape (wider than tall). Only affects windows Emacs picks itself;
+  ;; SPC w - still splits top/bottom when you ask for it.
+  (defun my/split-window-by-monitor (&optional window)
+    (let* ((area (frame-monitor-workarea))
+           (split-height-threshold (if (> (nth 2 area) (nth 3 area))
+                                       nil
+                                     split-height-threshold)))
+      (split-window-sensibly window)))
+  (setq split-window-preferred-function #'my/split-window-by-monitor)
+
+  ;; ---- git views (git/view.sh) --------------------------------------------
+  ;; git last / since / unpushed / staged / summary save their output in
+  ;; /tmp/git-view/ and open it here, in place of the window you ran them
+  ;; from. q closes it and brings that window's buffer back.
+  (defun my/git-view-quit ()
+    "Close this git view."
+    (interactive)
+    (quit-window t))
+  (defun my/git-view-open (file root)
+    "Show git view FILE read-only. ROOT is the repo, so RET in a diff
+opens the real file."
+    (let ((buf (find-file-noselect file)))
+      (with-current-buffer buf
+        (setq default-directory (file-name-as-directory root))
+        (read-only-mode 1)
+        (evil-local-set-key 'normal "q" #'my/git-view-quit))
+      (switch-to-buffer buf)
+      (select-frame-set-input-focus (selected-frame))))
+
+  ;; diff-mode keys in Vim's normal state (it had only TAB).
+  (with-eval-after-load 'diff-mode
+    (evil-define-key 'normal diff-mode-map
+      (kbd "TAB")       #'diff-hunk-next
+      (kbd "<backtab>") #'diff-hunk-prev
+      "}"               #'diff-file-next
+      "{"               #'diff-file-prev
+      (kbd "RET")       #'diff-goto-source))
+
   ;; ---- Startup layout -----------------------------------------------------
   ;; When Emacs starts without files: the window fills the left half of the
   ;; screen, the Spacemacs home buffer is on top and ansi-term (SPC ') below.
