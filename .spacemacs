@@ -744,14 +744,15 @@ before packages are loaded."
     (setq claude-code-ide-terminal-backend 'eat)
     (claude-code-ide-emacs-tools-setup))
   ;; Open the Claude terminal in insert state so arrows / Enter / typing go
-  ;; to Claude instead of Vim. If you hit ESC and land in normal state,
-  ;; press `i' to give the keyboard back to Claude.
+  ;; to Claude instead of Vim. ESC goes to Claude too (stop a reply, close
+  ;; /btw, cancel a menu), like in ansi-term; C-c C-j enters copy mode.
   (evil-set-initial-state 'eat-mode 'insert)
 
   ;; ---- Copy / paste in the Claude terminal -------------------------------
   ;; Insert state:  C-y, C-S-v, S-insert  paste into Claude
   ;; Anywhere:      right-click           pastes into Claude
-  ;; Normal state (ESC): the terminal turns into plain read-only text, so
+  ;; Copy mode (C-c C-j, or C-S-c with nothing selected): the terminal
+  ;; turns into plain read-only text, so
   ;;   v / V + motions + y   copy like Vim (goes to the system clipboard)
   ;;   p / P                 paste into Claude and go back to insert state
   ;;   i / a                 give the keyboard back to Claude
@@ -805,11 +806,23 @@ before packages are loaded."
     (interactive)
     (eat-self-input 1 (if (my/claude-menu-p) 'up last-command-event)))
 
+  (defun my/eat-send-esc ()
+    "Send ESC to Claude instead of leaving insert state."
+    (interactive)
+    (eat-term-send-string eat-terminal "\e"))
+
   (with-eval-after-load 'eat
     (evil-define-key '(insert normal visual) eat-mode-map
       [down-mouse-3] #'ignore
       [mouse-3]      #'my/eat-mouse-paste)
     (evil-define-key 'insert eat-mode-map
+      ;; Claude needs ESC (stop a reply, close /btw); Vim would eat it.
+      [escape]          #'my/eat-send-esc
+      ;; Claude's own scrollback: C-end = "jump to bottom" (new messages),
+      ;; C-home = top. Emacs had them as end/beginning-of-buffer.
+      [C-end]           #'eat-self-input
+      [C-home]          #'eat-self-input
+      (kbd "C-c C-j")   #'evil-normal-state
       (kbd "C-y")       #'my/eat-paste
       (kbd "C-S-v")     #'my/eat-paste
       (kbd "<S-insert>") #'my/eat-paste
