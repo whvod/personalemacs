@@ -111,9 +111,9 @@ else
 fi
 
 echo '# docs'
-readme=$(cat "$repo/README.md")
+readme=$(cat "$repo/docs/cheatsheet.md")
 for name in $(git config -f "$repo/git/aliases.gitconfig" --name-only --get-regexp '^alias\.' | sed 's/^alias\.//'); do
-  contains "README documents git $name" "$readme" "\`git $name"
+  contains "cheat sheet documents git $name" "$readme" "\`git $name"
 done
 
 finish

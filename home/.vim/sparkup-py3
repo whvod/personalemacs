@@ -1,0 +1,4 @@
+#!/bin/sh
+# Sparkup's script expects `python`, which this system doesn't have; run it with
+# python3 and silence its old-regex SyntaxWarnings (they'd land in the buffer).
+exec python3 -W ignore "$HOME/.vim/bundle/sparkup/vim/ftplugin/html/sparkup.py" "$@"

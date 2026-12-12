@@ -63,14 +63,15 @@ mark, `x` to delete.
 `set noswapfile` in `~/.vimrc` stops vim from making `.swp` files.
 `vim -r FILE.swp` recovers unsaved text from one. That's how README.md came back.
 
-### ~/.spacemacs is a copy
+### ~/.spacemacs is a link
 
-`~/.spacemacs` is what Emacs reads; the repo's `.spacemacs` is a copy.
-After editing the repo one, copy it over (or the reverse), after checking
-the differences:
+`~/.spacemacs` is a symlink to the repo's `home/.spacemacs`, so there is only
+one copy: edit either name, it's the same file. `setup/setup.py` links every
+file in `home/` the same way. To see where a link points:
 
 ```sh
-diff ~/.spacemacs ~/git/personalemacs/.spacemacs
+ls -l ~/.spacemacs          # ... ~/.spacemacs -> /home/.../home/.spacemacs
+readlink -f ~/.spacemacs    # just the final target
 ```
 
 ### Hidden files with ls

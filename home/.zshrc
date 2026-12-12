@@ -4,6 +4,15 @@
 # Path to your Oh My Zsh installation.
 export ZSH="$HOME/.oh-my-zsh"
 
+# API keys and other secrets live in ~/.secrets.zsh: private (chmod 600),
+# never in git. setup/setup.py creates it; add lines like
+#   export SOME_API_KEY="..."
+[[ -r ~/.secrets.zsh ]] && source ~/.secrets.zsh
+
+# claude, texlab, latexmk... are installed in ~/.local/bin. ~/.profile only
+# adds it at login if it already existed then, so make sure here.
+[[ -d ~/.local/bin && ":$PATH:" != *":$HOME/.local/bin:"* ]] && export PATH="$HOME/.local/bin:$PATH"
+
 # Set name of the theme to load --- if set to "random", it will
 # load a random theme each time Oh My Zsh is loaded, in which case,
 # to know which specific one was loaded, run: echo $RANDOM_THEME

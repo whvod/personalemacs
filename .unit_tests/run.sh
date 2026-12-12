@@ -24,8 +24,9 @@ suite() {
 
 suite 'syntax (scripts parse)' sh .unit_tests/test_syntax.sh
 suite 'git commands (git/)'     sh .unit_tests/test_git.sh
-suite 'spacemacs (.spacemacs)'  emacs -Q --batch -l .unit_tests/test_spacemacs.el \
+suite 'spacemacs (home/.spacemacs)'  emacs -Q --batch -l .unit_tests/test_spacemacs.el \
                                   -f ert-run-tests-batch-and-exit
+suite 'setup (setup/setup.py)'  python3 -I .unit_tests/test_setup.py
 suite 'quirky (pet, git commit --ai)' make -s -C quirky test
 
 if [ -n "$failed" ]; then

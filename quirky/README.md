@@ -1,7 +1,7 @@
 # quirky/
 
 Toys for this Emacs config (and one for the terminal). The Emacs ones load from
-`.spacemacs` (`dotspacemacs/user-config`, the `quirkyFeatures` block) out of
+`home/.spacemacs` (`dotspacemacs/user-config`, the `quirkyFeatures` block) out of
 whichever branch is checked out in `~/git/personalemacs`; `git commit --ai` loads
 from `~/.zshrc`.
 
@@ -97,4 +97,4 @@ Claude*, not the message. Everything else (`-a`, `--amend`, `-s`, `--no-verify`,
 
 ## Planned
 
-See [`../todo/`](../todo/): rubber-duck AI, custom `zone` screensavers, haiku commit messages.
+See [`../issues/TODO.org`](../issues/TODO.org) (Features): rubber-duck AI, custom `zone` screensavers, haiku commit messages.

@@ -1,4 +1,4 @@
-;;; test_spacemacs.el --- light checks on .spacemacs  -*- lexical-binding: t -*-
+;;; test_spacemacs.el --- light checks on home/.spacemacs  -*- lexical-binding: t -*-
 
 ;; Runs in a plain `emacs -Q --batch', without Spacemacs, eat or evil:
 ;;   emacs -Q --batch -l .unit_tests/test_spacemacs.el -f ert-run-tests-batch-and-exit
@@ -16,7 +16,7 @@
 (defvar eat-terminal)
 
 (defconst st-file
-  (expand-file-name "../.spacemacs"
+  (expand-file-name "../home/.spacemacs"
                     (file-name-directory (or load-file-name buffer-file-name))))
 
 (defun st-forms ()

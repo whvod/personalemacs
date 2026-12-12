@@ -1,0 +1,174 @@
+#+TITLE: Backlog
+#+TODO: TODO CHECK | DONE
+#+STARTUP: content
+
+# Keys (Spacemacs org layer, normal state):
+#   TAB / S-TAB  fold this heading / the whole file
+#   t            cycle TODO -> CHECK -> DONE   (C-c C-t anywhere)
+#   M-RET        new heading or list item in the same style
+#   C-c C-c      tick the checkbox on this line; refresh a [/] count
+#   M-j / M-k    move a heading (with its body) down / up
+# CHECK = a fix is in and needs trying out.
+
+* Open issues [0/15]
+:PROPERTIES:
+:COOKIE_DATA: todo recursive
+:END:
+Worked through roughly in this order: each step makes the next easier.
+
+** Needs a check
+*** CHECK Right-click in Claude / ansi-term asks Copy or Paste
+Was: right-click pasted on its own; random pastes (a ~grep~ command);
+unwanted text in the clipboard; couldn't copy from Claude to ansi-term.
+Want: right-click asks Copy or Paste, like a normal IDE.
+
+Fix in (~a447f5c~): dragging only selects; right-click opens a menu with
+*Copy* (greyed out if nothing is selected) and *Paste "preview…"*;
+middle-click no longer pastes in terminals. Claude's terminal can't write
+to the clipboard itself (~eat-enable-kill-from-terminal nil~), and
+=~/clipboard-history.txt= logs which command copied each entry.
+
+*** CHECK ~SPC q r~ brings back the Claude sessions that were running
+Fix in (~a447f5c~): before restarting, each Claude's folder and
+conversation id are saved; after the restart each is started again with
+~claude --resume <id>~. ~SPC q q~ saves nothing.
+
+*** CHECK Git aliases open their output in Emacs from /tmp
+~git last / since / unpushed / staged / summary~ → =/tmp/git-view/=, with
+headers and diff navigation. Done in ~e284ba2~, to be tested.
+
+** Step 1: Claude terminal
+*** TODO Getting to the top of the chat is clunky
+Used to a scroll bar or a quick Vim jump. What do you suggest? Scrolling
+with the touchpad is also jumpy.
+
+** Step 2: speed
+*** TODO Speed up Emacs: writing in todo.md was super slow
+Do this before the autocomplete below, or that gets slower still.
+Lead: =home/.spacemacs= re-renders the markdown preview every 0.5 s while
+it's open (~my/markdown-preview-refresh-on-idle~). Was the preview open?
+
+** Step 3: windows and layout
+*** TODO Make one of three windows the big one, rotate them
+Two small windows and one big one: toggle / rotate which one is big.
+Check first: ~SPC w r~ rotate, ~SPC w m~ maximize.
+
+*** TODO Startup layout
+- top left: Claude CLI
+- bottom left: terminal
+- top right: file explorer that can change Claude's folder
+- bottom right: up to you (maybe the tamagotchi, or recent files + file explorer)
+- cursor starts in the file explorer
+
+** Step 4: one repo, setup from zero, clean docs
+*** TODO Combine personalemacs and home-config
+In progress on branch ~one-repo~. home-config was redundant and goes in
+here (=home/=). Never include API keys (they go in =~/.secrets.zsh=).
+Organize folders so it's quick to download and docs / features / issues
+are cleanly separated. One README, not two.
+
+*** TODO Setup from a fresh Linux Mint install
+Docs (=docs/setup.md=) and a Python script (=setup/setup.py=) that go
+from zero to exactly this setup: curl-install Claude, vim plugins, Emacs,
+Spacemacs, .zshrc themes, everything. Don't miss small details that would
+stop the setup.
+
+*** TODO Add line items to the Emacs README
+
+** Step 5: notes and issues workflow
+Org now covers most of the template / autocomplete wish (M-RET, checkboxes,
+progress counts). What's left:
+
+*** TODO A template for new notes / issue lists
+*** TODO .md files: code-editor view, optional preview, heavy autosuggestions
+Finish things like ~- [ ]~, keep predicting what I'll write next.
+
+*** TODO Turn issues/text in Emacs into real GitHub issues
+A small popup asks whether to split a list like this one into separate
+issues (one heading = one issue). Needs ~gh auth login~.
+
+** Ideas
+*** TODO Git aliases launch a full git view in a new Emacs
+A nice, fully featured git setup that clearly shows what's going on.
+Maybe a new alias: a supercharged git status / summary.
+
+*** TODO 3-way merge + Claude
+Not started.
+
+* Features (quirky)
+| #  | feature                                                         | status              |
+|----+-----------------------------------------------------------------+---------------------|
+| —  | Tamagotchi (=quirky/cursed-gotchi.el=)                          | done                |
+| —  | ~git commit --ai~ detailed messages (=quirky/git-ai-commit=)    | done                |
+| 01 | [[file:drafts/01-rubber-duck.md][Rubber-duck AI]]                   | in progress (see [[*06: finish the rubber duck][06]]) |
+| 02 | [[file:drafts/02-zone-screensavers.md][Custom zone screensavers]]   | todo                |
+| 03 | [[file:drafts/03-haiku-commits.md][Haiku commit messages]]          | todo                |
+| 04 | Integrate Claude and Copilot into Emacs                         | todo                |
+| 05 | ansi-term: vim doesn't work (a ~vim~ command could open the file in Emacs) | todo     |
+| 06 | Finish the rubber duck: [[*06: finish the rubber duck][notes below]]   | todo                |
+| 07 | [[file:drafts/07-claude-menu-arrows.md][j/k fix for Claude's menus doesn't work]] (pet ignores arrows in Claude's terminal for now) | todo |
+
+** Filing the drafts as GitHub issues
+Each file in =drafts/= is an issue draft: the first line is the title, the
+rest is the body.
+
+#+begin_src sh
+gh auth login -h github.com
+cd ~/git/personalemacs
+for f in issues/drafts/[0-9]*.md; do
+  gh issue create --repo whvod/personalemacs \
+    --title "$(sed -n '1s/^# //p' "$f")" \
+    --body "$(tail -n +3 "$f")"
+done
+#+end_src
+
+** 06: finish the rubber duck
+How it works now:
+- *Opt-in:* off until you turn it on with ~D~ in the pet window, or say yes
+  the first time you press ~SPC o t~.
+- *Nudge:* with duck mode on, after 20 minutes of editing a file without
+  saving, the pet pops up and offers to talk. Nothing is sent at that point.
+- *Chat* (~SPC o t~, or ~t~ in the pet window): asks "Send foo (N lines of
+  file) to an AI server? (y/n)", then "Which AI server? (claude, copilot,
+  personalserver)", then "What's going wrong?". The duck then replies with
+  one short question at a time in the minibuffer. Enter on an empty line
+  ends the chat.
+- *If you say no:* the duck still asks its built-in questions, and nothing
+  leaves Emacs.
+- *~git commit --ai~:* before anything is sent it asks "Send N file(s), X
+  KB of diff… to an AI server? (y/n)", then which server. The test command
+  only runs after you say yes.
+
+Still to do [0/3]:
+- [ ] Copilot and personalserver are untested for real (tests use a fake
+  Copilot and a fake local server).
+  - Copilot: ~npm install -g @github/copilot~, then ~copilot login~.
+  - Own server: ~git config --global quirky-ai.serverUrl http://HOST:PORT/v1~
+    and ~git config --global quirky-ai.serverModel MODEL~.
+- [ ] =quirky/README.md= doesn't describe the duck or the server question yet.
+- [ ] Unit tests for =ai_backends.py= on its own (it's only tested through
+  the two tools).
+
+* Questions
+- Are we in learn mode? Would be nice to know what mode we are in at a
+  glance in Claude.
+- How does ~git since~ work? Git has a built-in parser for times.
+- Can the new git aliases show at the top of ~git -h~?
+- Some auto-backup option for files? What system could tag files to
+  auto add / commit (with ~git commit --ai~) and push?
+
+* Done
+- [X] Copying from ansi-term
+- [X] Multiple Claude windows go half black (~91f3849~, ~1c8de34~)
+- [X] Pasting from a bash terminal into Claude came through as straight
+  lines (~term-suppress-hard-newline t~); closed for now
+- [X] ESC couldn't close ~/btw~ in Claude (ESC now reaches Claude; copy
+  mode is ~C-c C-j~); closed for now
+- [X] Custom git commands (~git summary / unpushed / staged / last / since~, ~abd5c10~)
+- [X] ~SPC '~ covered the whole bottom half; the terminal now opens in the
+  current window, and landscape splits go side by side (~e284ba2~)
+- [X] Boot Emacs with ansi-term on the bottom, home on top, window snapped
+  to the left of the screen
+- [X] Emacs functionality from inside ansi-term (e.g. the SPC menu to run Claude)
+- [X] ~C-r~ history search in ansi-term
+- [X] ~set -o vi~ in ansi-term

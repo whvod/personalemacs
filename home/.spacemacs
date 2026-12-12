@@ -53,6 +53,10 @@ This function should only modify configuration layer settings."
      helm
      ;; --- added: markdown with a side-by-side live preview (see user-config) ---
      (markdown :variables markdown-live-preview-engine 'eww)
+     ;; --- added: Org for the backlog (issues/TODO.org): TODO/DONE, checkboxes,
+     ;; folding, agenda (SPC a o a), capture (SPC a o c); github support adds
+     ;; an export to GitHub-flavoured markdown (ox-gfm) ---
+     (org :variables org-enable-github-support t)
      ;; --- added: LaTeX with live PDF preview (TeX Live 2026 + texlab; see user-config) ---
      lsp
      (latex :variables
@@ -607,7 +611,7 @@ If you are unsure, try setting them in `dotspacemacs/user-config' first."
   ;; connection to MELPA was silently dropped and Emacs has no timeout).
   (setq url-http-attempt-keepalives nil)
 
-  ;; ~/.spacemacs is a symlink into ~/git/personalemacs; open it without the
+  ;; ~/.spacemacs is a symlink to ~/git/personalemacs/home/.spacemacs; open it without the
   ;; "follow link?" prompt every time (SPC f e d).
   (setq vc-follow-symlinks t)
   )
@@ -707,11 +711,11 @@ before packages are loaded."
       "pa" #'preview-auto-mode))
 
   ;; ---- quirkyFeatures ---------------------------------------------------
-  ;; Toys from this repo's quirky/ folder. The path is resolved through the
-  ;; symlink, so whatever branch is checked out in ~/git/personalemacs is
-  ;; what runs.
+  ;; Toys from this repo's quirky/ folder (next to home/, where this file
+  ;; lives). The path is resolved through the symlink, so whatever branch
+  ;; is checked out in ~/git/personalemacs is what runs.
   (let ((quirky (expand-file-name
-                 "quirky" (file-name-directory
+                 "../quirky" (file-name-directory
                            (file-truename dotspacemacs-filepath)))))
     (unless (file-directory-p quirky)
       (setq quirky (expand-file-name "~/git/personalemacs/quirky")))

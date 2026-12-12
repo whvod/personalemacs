@@ -8,12 +8,14 @@ for f in git/*.sh .unit_tests/*.sh .githooks/*; do
 done
 
 if command -v zsh >/dev/null 2>&1; then
-  check 'zsh -n quirky/ai-commit.zsh' zsh -n quirky/ai-commit.zsh
+  for f in quirky/ai-commit.zsh home/.zshrc home/.zsh-clipboard.zsh; do
+    check "zsh -n $f" zsh -n "$f"
+  done
 else
   echo '  skip  zsh not installed: quirky/ai-commit.zsh'
 fi
 
-for f in quirky/git-ai-commit quirky/ai_backends.py; do
+for f in quirky/git-ai-commit quirky/ai_backends.py setup/setup.py; do
   check "python parses $f" python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f"
 done
 

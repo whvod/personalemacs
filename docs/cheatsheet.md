@@ -1,0 +1,92 @@
+# Cheat sheet
+
+Details and the reasons behind each one are in comments next to the config
+itself (`home/.spacemacs`, `git/aliases.gitconfig`).
+
+## git (`git/aliases.gitconfig`)
+
+Add `--stat` to any of these for just the files. In a terminal they open
+in Emacs, saved under `/tmp/git-view/` (`git/view.sh`): diffs in diff-mode
+with the commits and files listed on top, the summary as an Org outline.
+Piped (`git last | grep foo`) or with `GIT_VIEW=term`, they print as usual.
+
+In a git view: `TAB` / `S-TAB` next / previous hunk, `}` / `{` next /
+previous file, `RET` open that line in the real file, `q` close
+(org summary: `TAB` folds a section).
+
+| command | shows |
+|---|---|
+| `git summary` | one screen: branch, ahead/behind GitHub, staged / not staged / untracked files, unpushed commits |
+| `git unpushed` | everything GitHub doesn't have yet: unpushed commits + uncommitted edits |
+| `git staged` | what the next commit will contain |
+| `git last [N]` | what the last N commits changed, as one diff (default 1) |
+| `git since <when>` | everything changed since a time: `git since yesterday`, `git since "2 hours ago"`. Write units in full (`minutes`, not `min`); words git doesn't know get BAD INPUT + suggestions |
+| `git commit --ai` | Claude writes a detailed commit message; commits only on y |
+
+## Claude terminal (`SPC a c ...`)
+
+| key | does |
+|---|---|
+| `SPC a c c` / `t` | start Claude / show-hide its window |
+| `SPC q r` | restart Emacs; running Claude sessions come back (`claude --resume`) |
+| `Esc` | goes to Claude: stop a reply, close `/btw`, cancel a menu |
+| `C-<end>` / `C-<home>` | jump to the bottom / top of Claude's output |
+| `C-c C-j` | copy mode: `v` / `y` / hjkl; `i` to type again |
+| drag | selects (copies nothing yet) |
+| right-click | menu: **Copy** the selection / **Paste "preview…"** |
+| `C-y`, `C-S-v` | paste |
+| middle-click | nothing (no surprise pastes) |
+| `M-m` | the SPC menu while typing in Claude |
+| `/exit` | end the Claude session |
+
+## ansi-term (`SPC '`)
+
+| key | does |
+|---|---|
+| `SPC '` | terminal in this window; again to go back (`M-m '` from inside it) |
+| `Esc`, `C-r`, `C-w`... | go to the shell (zsh vi mode, history search) |
+| `SPC SPC SPC` or `M-m` | the SPC menu |
+| `C-S-c` | copy the selection (copy mode if nothing is selected) |
+| right-click | same Copy / Paste menu as in Claude |
+| `C-c C-j` / `i` | copy mode / back to typing |
+
+## Org (`issues/TODO.org`)
+
+| key (normal state) | does |
+|---|---|
+| `TAB` / `S-TAB` | fold this heading / the whole file |
+| `t` (or `C-c C-t`) | cycle TODO → CHECK → DONE |
+| `M-RET` | new heading or list item in the same style |
+| `C-c C-c` | tick the checkbox on this line; refresh a `[/]` count |
+| `M-j` / `M-k` | move a heading with its body down / up |
+| `SPC a o a` / `SPC a o c` | agenda / capture a quick note |
+
+## zsh
+
+| key | does |
+|---|---|
+| `Esc` then `yy` / `p` | copy the command line / paste, using the system clipboard (`home/.zsh-clipboard.zsh`) |
+| `C-r` | search history |
+
+## Pet (`quirky/cursed-gotchi.el`)
+
+| key | does |
+|---|---|
+| `SPC o g` / `SPC o G` | pet window / stats in one line |
+| `SPC o t` | rubber duck (asks before sending anything) |
+
+In the pet window: `p` pet, hjkl play, `v` preview every form, `d` replay the
+Domain Expansion, `r` rename.
+
+The pet is a purple pixel-art cursed spirit named Nomi:
+- Saving feeds it. A save within 30 seconds of the last meal is only a snack
+  with no XP, so spamming `:w` doesn't level it.
+- It gets hungry while Emacs runs, and at half the rate while Emacs is
+  closed. It can starve, but it can't die.
+- Arrow keys upset it ("hjkl. We talked about this."); hjkl makes it a little
+  happier. A sad pet earns XP more slowly.
+- Evolutions: cursed egg → Grub (level 3) → Inventory Wyrm (level 6) → Gojo
+  (level 10), each with a "Domain Expansion" starfield.
+  [`quirky/assets/evolution.png`](../quirky/assets/evolution.png) shows all four.
+
+More in [`quirky/README.md`](../quirky/README.md).
