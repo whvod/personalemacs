@@ -41,16 +41,10 @@
 
 	# Everything changed since a point in time, up to now (uncommitted edits
 	# included). Starts from the last commit made before that time.
+	# Words git doesn't understand ("banana", "5 min") are refused with
+	# suggestions instead of being silently ignored. See git/since.sh.
 	#   git since yesterday   git since \"2 hours ago\" --stat   git since 2026-12-01
-	since = "!f() { \
-		if [ -z \"$1\" ]; then echo 'usage: git since <when> [diff flags]' >&2; return 1; fi; \
-		when=$1; shift; \
-		base=$(git rev-list -1 --before=\"$when\" HEAD); \
-		if [ -z \"$base\" ]; then echo \"no commit before $when\" >&2; return 1; fi; \
-		label=$(printf '%s' \"$when\" | tr -c 'A-Za-z0-9' '-'); \
-		\"$HOME/git/personalemacs/git/view.sh\" \"since-$label\" diff \
-			--log \"$base..HEAD\" git diff \"$base\" \"$@\"; \
-	}; f"
+	since = "!\"$HOME/git/personalemacs/git/since.sh\""
 
 	# One screen, no diffs: branch, ahead/behind GitHub (as of the last
 	# fetch), then staged / not staged / untracked files and unpushed

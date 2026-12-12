@@ -45,7 +45,7 @@ previous file, `RET` open that line in the real file, `q` close
 | `git unpushed` | everything GitHub doesn't have yet: unpushed commits + uncommitted edits |
 | `git staged` | what the next commit will contain |
 | `git last [N]` | what the last N commits changed, as one diff (default 1) |
-| `git since <when>` | everything changed since a time: `git since yesterday`, `git since "2 hours ago"` |
+| `git since <when>` | everything changed since a time: `git since yesterday`, `git since "2 hours ago"`. Write units in full (`minutes`, not `min`); words git doesn't know get BAD INPUT + suggestions |
 | `git commit --ai` | Claude writes a detailed commit message; commits only on y |
 
 ### Claude terminal (`SPC a c ...`)
