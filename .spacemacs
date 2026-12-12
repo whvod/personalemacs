@@ -741,7 +741,15 @@ before packages are loaded."
   ;;   SPC a c m  menu with everything else
   ;;   SPC a c g  gptel chat window (see below)
   (with-eval-after-load 'claude-code-ide
-    (setq claude-code-ide-terminal-backend 'eat)
+    (setq claude-code-ide-terminal-backend 'eat
+          ;; Always size Claude's terminal to its window. The default keeps
+          ;; the old row count when only a window's height changes, so with
+          ;; several Claude windows open, a terminal ends up taller than its
+          ;; window (prompt out of reach) or shorter (half the window black).
+          ;; Its width check is also shared between sessions, so the second
+          ;; Claude often missed even a width change. Read when the first
+          ;; Claude starts: restart Emacs after changing it.
+          claude-code-ide-prevent-reflow-glitch nil)
     (claude-code-ide-emacs-tools-setup))
   ;; Open the Claude terminal in insert state so arrows / Enter / typing go
   ;; to Claude instead of Vim. ESC goes to Claude too (stop a reply, close
@@ -750,7 +758,8 @@ before packages are loaded."
 
   ;; ---- Copy / paste in the Claude terminal -------------------------------
   ;; Insert state:  C-y, C-S-v, S-insert  paste into Claude
-  ;; Anywhere:      right-click           pastes into Claude
+  ;; Anywhere:      right-click           copies the selection if there is
+;;                                       one, otherwise pastes into Claude
   ;; Copy mode (C-c C-j, or C-S-c with nothing selected): the terminal
   ;; turns into plain read-only text, so
   ;;   v / V + motions + y   copy like Vim (goes to the system clipboard)
@@ -765,11 +774,45 @@ before packages are loaded."
            (term-send-raw-string (current-kill 0))))
     (unless (evil-insert-state-p) (evil-insert-state)))
 
+  ;; A mouse drag in a terminal copies at once, but Claude redraws its
+  ;; screen all the time, so the highlight is often gone by the time you
+  ;; right-click. Remember that the drag copied, so that right-click
+  ;; counts as "copy" instead of pasting the text right back into Claude.
+  (defvar my/mouse-copy-buffer nil
+    "Buffer where a mouse drag just copied text; nil after any key or click.")
+  (defun my/note-mouse-copy (&rest _)
+    (when (and (mouse-event-p last-input-event)
+               (eq (event-basic-type last-input-event) 'mouse-1))
+      (setq my/mouse-copy-buffer
+            (window-buffer (posn-window (event-start last-input-event))))))
+  (advice-add 'kill-new :after #'my/note-mouse-copy)
+  (defun my/forget-mouse-copy ()
+    (unless (and (mouse-event-p last-input-event)
+                 (eq (event-basic-type last-input-event) 'mouse-3))
+      (setq my/mouse-copy-buffer nil)))
+  (add-hook 'pre-command-hook #'my/forget-mouse-copy)
+
   (defun my/eat-mouse-paste (event)
-    "Right-click: focus the clicked terminal window and paste into it."
+    "Right-click in a terminal: copy the selection, or paste if none.
+Right after a mouse drag copied text here, it only confirms the copy."
     (interactive "e")
     (select-window (posn-window (event-start event)))
-    (my/eat-paste))
+    (cond ((use-region-p) (my/term-copy))
+          ((eq my/mouse-copy-buffer (current-buffer))
+           (message "Copied %d characters" (length (car kill-ring))))
+          (t (my/eat-paste)))
+    (setq my/mouse-copy-buffer nil))
+
+  ;; Dragging in Claude's terminal copies, like in ansi-term.
+  (defun my/eat-setup ()
+    (setq-local mouse-drag-copy-region 'non-empty))
+  (add-hook 'eat-mode-hook #'my/eat-setup)
+
+  ;; Only explicit copies (y, C-S-c, right-click) reach the clipboard.
+  ;; Programs in the terminal can't put text there themselves: Claude
+  ;; copied whatever you clicked or dragged over (e.g. its "Crunched for
+  ;; 18s" status line) through an escape sequence that eat obeyed.
+  (setq eat-enable-kill-from-terminal nil)
 
   (defun my/eat-follow-evil-state ()
     "Normal/visual state = read-only text you can yank from; insert = Claude."
@@ -888,6 +931,9 @@ C-c and C-x stay Emacs prefixes; C-g, C-h and C-y keep their Emacs jobs.")
     "Mouse drags copy; copy mode can't edit the terminal's text."
     (setq-local mouse-drag-copy-region t)
     (setq-local term-line-mode-buffer-read-only t))
+  ;; Don't break long output lines with real newlines, or copied commands
+  ;; and paths come out chopped into window-width lines.
+  (setq term-suppress-hard-newline t)
   (add-hook 'term-mode-hook #'my/term-setup)
 
   (with-eval-after-load 'evil-escape
@@ -1011,8 +1057,9 @@ With nothing selected, switch to copy mode (read-only text: v, y, hjkl)."
         (ignore-errors
           (with-file-modes #o600
             (write-region
-             (format "----- %s -----\n%s\n\n"
+             (format "----- %s  %s -----\n%s\n\n"
                      (format-time-string "%Y-%m-%d %H:%M:%S")
+                     (or cmd "?")   ; which command copied it
                      (substring-no-properties string))
              nil my/clip-log-file 'append 'silent))))))
   (advice-add 'kill-new :after #'my/clip-log)

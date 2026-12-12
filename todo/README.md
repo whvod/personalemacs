@@ -29,10 +29,19 @@ done
 
 ## Open issues
 
-- [ ] **Multiple Claude windows go half black.** With several Claude sessions open in Emacs, windows sometimes render half black: can't scroll to find the input prompt or read the text without moving or deleting windows. Fix the cause rather than adding a "quick clear" feature. *Discuss before implementing.*
-- [ ] **Unwanted text in the clipboard.** Only copy on explicit copy commands or right-click → Copy, especially while talking to the Claude CLI. Right-clicking code from vim pasted in `crunch for 18s done 12:27` instead.
-- [ ] **Pasting from a bash terminal into the Claude CLI** in Emacs comes through as straight lines.
+- [ ] **Multiple Claude windows go half black.** With several Claude sessions open in Emacs, windows sometimes render half black: can't scroll to find the input prompt or read the text without moving or deleting windows. Fix the cause rather than adding a "quick clear" feature. *Discuss before implementing.* *Fix in, needs a check after restarting Emacs:* claude-code-ide kept a terminal's old row count when only its window's height changed (`claude-code-ide-prevent-reflow-glitch`), and its width check was shared between sessions; now turned off, so each terminal always matches its window. If Claude's output now jumps or repeats on resize, try `claude-code-ide-no-flicker t` next.
+- [ ] **Unwanted text in the clipboard.** Only copy on explicit copy commands or right-click → Copy, especially while talking to the Claude CLI. Right-clicking code from vim pasted in `crunch for 18s done 12:27` instead. *Fix in, needs a check:* Claude's terminal can no longer write to the clipboard (`eat-enable-kill-from-terminal nil`); `~/clipboard-history.txt` now logs which command copied each entry.
+- [ ] **Pasting from a bash terminal into the Claude CLI** in Emacs comes through as straight lines. *Fix in, needs a check:* ansi-term no longer hard-wraps long lines (`term-suppress-hard-newline t`, affects new output only).
+- [ ] **Can't copy from Claude to ansi-term.** Try: `C-c C-j` in Claude (copy mode), select (drag or `v`), `y` / `C-S-c` / right-click, then `C-y` in ansi-term. *Fix in, needs a check:* dragging over text in Claude did copy it, but Claude's redraws dropped the highlight, so right-click saw no selection and pasted it straight back (`iiij`). Right-click now remembers a fresh drag-copy and only confirms it.
+- [] on boot up bottom left terminal, top let should be cli. top right: file explorer that can chagne claudes location. bottom
+- [] speed up emacs, writnig in todo.md is super slow
+  right. up to you, maybe tamgatchi. ensure that the cursor starts at the filer exploer.
+  maybe the bottom right should be recent files + file explorer.
 
+- [] add line items to emacs readme.md
+- [] create template for .md files
+- [] if a scenario when i have two small windows and one big one. how can i toggle/switch between them so i can make oen window larger, rotating them per say
+- [] after  running /btw i cannot get back to a normal claude, cannot hit esc to leave to the btw meaning i have to restart the claude ssions. *Fix in, needs a check:* ESC in Claude's terminal used to switch Vim to normal state, so Claude never got it. In insert state ESC now goes to Claude; copy mode moved to `C-c C-j` (or `C-S-c` with nothing selected), like ansi-term.
 ## 06: finish the rubber duck
 
 How it works now:
