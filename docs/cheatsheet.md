@@ -50,14 +50,39 @@ terminal, and an AI pane you show and hide. The startup window is left alone.
 | key | does |
 |---|---|
 | `SPC a i i` | open this project's IDE window (again: go back to it) |
-| `SPC a i a` | show / hide the AI pane; the first time it asks: claude, copilot or personalserver |
-| `SPC a i s` | switch this window's AI (the old one keeps running) |
+| `SPC a i a` or `Ctrl+Alt+B` | show / hide the AI pane on the right: Claude (`Ctrl+Alt+B` works while typing in Claude too) |
+| `SPC a i s` | switch this window's AI: claude, copilot or personalserver (the old one keeps running) |
+| `SPC a i b` | build: CCS project → CCS 12.8.1 builds it; Makefile → `make`; else this `.c` file with gcc → `NAME.out` |
+| `SPC a i r` | build and run in the IDE's terminal (CCS: load onto the board and run) |
+| `SPC a i d` | debug in gdb (locals, stack, breakpoints windows); CCS: offers the CCS window |
+| `SPC a i D` | open Code Composer Studio |
+| `SPC a i m` | 3-way merge of a conflicted file (picks one if this isn't) |
+| `SPC a i M` | ask Claude to resolve a conflicted file |
+| `SPC a i p` | picture on the clipboard (or drag over the screen) → AI pane; Claude sees the picture, others get its OCR text |
+| `SPC a i o` | OCR a picture (clipboard or screen area) → its text on the clipboard |
+
+Build errors: `RET` on one, or `SPC e n` / `SPC e p`, jumps to the line.
+In gdb: `C-x C-a C-b` sets a breakpoint on this line; the gud buffer takes
+gdb commands (`run`, `next`, `step`, `print x`).
+
+3-way merge (four panes: yours | theirs, result | ancestor), keys in the
+small control window at the bottom:
+
+| key | does |
+|---|---|
+| `n` / `p` | next / previous conflict |
+| `a` / `b` | take yours / theirs |
+| `+` | keep both |
+| `?` | all the keys |
+| `q` | done (`y`): saves, stages when no conflict is left |
 
 - copilot needs `npm install -g @github/copilot`, then `copilot login`.
 - personalserver uses the same settings as the rubber duck:
   `git config --global quirky-ai.serverUrl http://HOST:PORT/v1` and
   `git config --global quirky-ai.serverModel MODEL` (token, if any, in
   `$QUIRKY_AI_SERVER_KEY`). It's a gptel chat: `C-c RET` sends.
+- CCS from a shell (or Claude): `~/git/personalemacs/ide/ccs.sh build [DIR]`,
+  `ide/ccs.sh load [DIR]` (needs the XDS probe plugged in).
 
 ## ansi-term (`SPC '`)
 

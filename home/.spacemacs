@@ -75,6 +75,10 @@ This function should only modify configuration layer settings."
      ;; syntax-checking
      ;; version-control
      (llm-client :variables llm-client-enable-gptel t) ; gptel chat (SPC $ g ...)
+     ;; --- added: C for ide-mode (SPC a i b / r / d): completion, errors as
+     ;; you type and go-to-definition from clangd (sudo apt install clangd).
+     ;; TI C2000 projects build with CCS instead (ide/ccs.sh) ---
+     (c-c++ :variables c-c++-backend 'lsp-clangd)
      treemacs)
 
 
@@ -1596,18 +1600,21 @@ Side windows, such as the explorer, don't count and stay where they are."
   ;; ---- ide-mode (SPC a i) -------------------------------------------------
   ;; A window of its own for one project, like VS Code: the explorer on the
   ;; left, the editor, a terminal underneath, and an AI pane on the right that
-  ;; you show and hide like Copilot Chat. The first time the pane opens in a
-  ;; window, it asks which AI to use:
+  ;; you show and hide like Copilot Chat. The pane starts as Claude; SPC a i s
+  ;; switches it to another AI:
   ;;   claude          Claude Code, which sees the project through Emacs
   ;;   copilot         GitHub Copilot CLI, running in the project's folder
   ;;   personalserver  your own OpenAI-compatible server, in a gptel chat; set
   ;;                   up with the same git config as quirky/ai_backends.py
   ;; A hidden AI keeps running, so showing it again brings the chat back.
-  ;; The startup window is left as it is.
+  ;; The startup window is left as it is: the IDE window has a Spacemacs
+  ;; layout of its own (SPC l), named after the project.
   ;;   SPC a i i  open this project's IDE window (or go back to it)
-  ;;   SPC a i a  show / hide the AI pane
+  ;;   SPC a i a  show / hide the AI pane; also C-M-b (Ctrl+Alt+B, as in
+  ;;              VS Code), which works while typing in Claude too
   ;;   SPC a i s  switch this window's AI
   (defconst my/ide-ai-servers '("claude" "copilot" "personalserver"))
+  (defvar persp-init-new-frame-behaviour-override) ; persp-mode's, bound below
   (defvar my/ide-ai-last "claude"
     "The AI picked last: the default next time. Kept across restarts.")
   (with-eval-after-load 'savehist
@@ -1637,19 +1644,60 @@ Side windows, such as the explorer, don't count and stay where they are."
            (frame (my/ide-frame root)))
       (unless frame
         ;; `my/laid-out': never given the startup layout (`my/layout-frame-p').
-        (setq frame (make-frame `((name . ,(format "IDE: %s" (my/ide-name root)))
-                                  (my/ide . ,root)
-                                  (my/laid-out . t)
-                                  (fullscreen . maximized))))
+        ;; A Spacemacs layout (perspective) of its own: in the shared one, the
+        ;; new window would come up as a copy of the window you're in.
+        (my/ide-forget-layout (format "IDE: %s" (my/ide-name root)))
+        (setq frame (let ((persp-init-new-frame-behaviour-override
+                           (format "IDE: %s" (my/ide-name root))))
+                      (make-frame `((name . ,(format "IDE: %s" (my/ide-name root)))
+                                    (my/ide . ,root)
+                                    (my/laid-out . t)
+                                    (fullscreen . maximized)))))
         (with-selected-frame frame
-          (my/ide-build root file)))
+          ;; Whatever the layout brought along goes: the IDE starts from one window.
+          (let ((ignore-window-parameters t))
+            (delete-other-windows))
+          (my/ide-build root file)
+          (my/ide-fresh-workspace frame))
+        ;; The window maximizes a moment later and stretches the explorer.
+        (run-with-timer 0.5 nil #'my/ide-explorer-width frame))
       (select-frame-set-input-focus frame)))
+
+  (defun my/ide-explorer-width (frame)
+    "Put FRAME's explorer back to `treemacs-width' columns."
+    (when (frame-live-p frame)
+      (with-selected-frame frame
+        (when-let ((win (and (fboundp 'treemacs-get-local-window)
+                             (treemacs-get-local-window))))
+          (with-selected-window win
+            (treemacs--set-width treemacs-width))))))
+
+  (defun my/ide-forget-layout (name)
+    "Forget the windows Spacemacs layout NAME remembers from a closed IDE
+window, or they would come back over the new one."
+    (when (fboundp 'persp-get-by-name)
+      (let ((persp (persp-get-by-name name)))
+        (when (and persp (not (eq persp :nil)) (persp-p persp))
+          (setf (cl-struct-slot-value 'perspective 'window-conf persp) nil)
+          (dolist (key '(gui-eyebrowse-window-configs gui-eyebrowse-current-slot
+                         gui-eyebrowse-last-slot term-eyebrowse-window-configs
+                         term-eyebrowse-current-slot term-eyebrowse-last-slot))
+            (set-persp-parameter key nil persp))))))
+
+  (defun my/ide-fresh-workspace (frame)
+    "Make FRAME's workspace (SPC l w) remember the IDE as just built, not
+the window FRAME was opened from."
+    (when (fboundp 'eyebrowse-init)
+      (eyebrowse--set 'window-configs nil frame)
+      (eyebrowse-init frame)
+      (when (fboundp 'spacemacs/save-eyebrowse-for-perspective)
+        (spacemacs/save-eyebrowse-for-perspective frame))))
 
   (defun my/ide-build (root file)
     "Lay out this new window for ROOT: the editor showing FILE (else ROOT's
 folder), ROOT's own terminal underneath, the explorer on the left. The AI
 pane starts hidden, so opening the window asks nothing."
-    (let* ((editor-win (frame-root-window))
+    (let* ((editor-win (selected-window))
            (term-win (split-window editor-win
                                    (- (max 8 (round (* 0.3 (window-total-height editor-win)))))
                                    'below)))
@@ -1694,11 +1742,20 @@ pane starts hidden, so opening the window asks nothing."
                            my/ide-ai-servers nil t nil nil my/ide-ai-last)))
 
   (defun my/ide-ai-toggle ()
-    "Show or hide the AI pane. The first time in a window, ask which AI."
+    "Show or hide the AI pane: Claude, unless SPC a i s picked another AI."
     (interactive)
     (if-let ((win (my/ide-ai-window)))
-        (delete-window win)             ; the AI keeps running, out of sight
-      (my/ide-ai-show (or (frame-parameter nil 'my/ide-ai) (my/ide-ai-ask)))))
+        (progn
+          ;; Hiding it from inside: land in the editor, not a random window.
+          (when (eq win (selected-window))
+            (select-window (or (my/ide-role-window 'editor) (window-main-window))))
+          (delete-window win))          ; the AI keeps running, out of sight
+      (my/ide-ai-show (or (frame-parameter nil 'my/ide-ai) "claude"))))
+
+  (defun my/ide-role-window (role)
+    "The window in this frame with `my/role' ROLE (editor, terminal...), or nil."
+    (cl-find-if (lambda (w) (eq (window-parameter w 'my/role) role))
+                (window-list nil 'nomini)))
 
   (defun my/ide-ai-switch ()
     "Ask which AI this window uses, and show it. The old one keeps running."
@@ -1797,6 +1854,317 @@ Nothing from the project is added to it unless you add it."
     "aii" #'my/ide-open
     "aia" #'my/ide-ai-toggle
     "ais" #'my/ide-ai-switch)
+
+  ;; Ctrl+Alt+B shows / hides the AI pane, as in VS Code. It works everywhere,
+  ;; typing in Claude's or the IDE's terminal included (where SPC is a space).
+  (global-set-key (kbd "C-M-b") #'my/ide-ai-toggle)
+  (with-eval-after-load 'eat
+    (evil-define-key 'insert eat-mode-map (kbd "C-M-b") #'my/ide-ai-toggle))
+  (with-eval-after-load 'term
+    (evil-define-key 'insert term-raw-map (kbd "C-M-b") #'my/ide-ai-toggle))
+
+  ;; ---- ide-mode: C, build / run / debug (SPC a i b, r, d) --------------------
+  ;; What a project is decides how it builds:
+  ;;   ccs   a Code Composer Studio project (.ccsproject): CCS 12.8.1 builds
+  ;;         it without its window (ide/ccs.sh), r loads it onto the board
+  ;;         and runs it; C2000 has no gdb, so d offers the CCS window
+  ;;   make  a Makefile: make; r runs `make run'
+  ;;   file  anything else: the C file you're in, with gcc, into NAME.out
+  ;; b shows the compiler's messages in a list: RET or SPC e n jumps to each
+  ;; error (TI's "file", line N: error #… too). r runs in the IDE's terminal,
+  ;; so the program can read what you type. d starts gdb with its windows
+  ;; (breakpoints, locals, stack); M-x gdb-restore-windows tidies them.
+  (defun my/repo-file (name)
+    "NAME (like \"ide/ccs.sh\") in this repo, next to home/."
+    (let ((file (expand-file-name
+                 (concat "../" name)
+                 (file-name-directory (file-truename dotspacemacs-filepath)))))
+      (if (file-exists-p file) file
+        (expand-file-name name "~/git/personalemacs"))))
+
+  (defun my/ide-kind (root)
+    "How ROOT builds: `ccs', `make' or `file'."
+    (cond ((file-exists-p (expand-file-name ".ccsproject" root)) 'ccs)
+          ((cl-some (lambda (f) (file-exists-p (expand-file-name f root)))
+                    '("Makefile" "makefile" "GNUmakefile"))
+           'make)
+          (t 'file)))
+
+  (defun my/ide-c-file ()
+    "The C file in this buffer, or a hint to open one."
+    (let ((file (buffer-file-name)))
+      (unless (and file (string-match-p "\\.c\\'" file))
+        (user-error "Open the .c file to build first (or add a Makefile)"))
+      file))
+
+  (defun my/ide-c-out (file)
+    "Where gcc puts FILE's program: NAME.out next to it."
+    (concat (file-name-sans-extension file) ".out"))
+
+  (defun my/ide-gcc-command (file)
+    "The gcc command that builds FILE, run from FILE's folder."
+    (format "gcc -std=c11 -Wall -Wextra -g -o %s %s"
+            (shell-quote-argument (file-name-nondirectory (my/ide-c-out file)))
+            (shell-quote-argument (file-name-nondirectory file))))
+
+  (defun my/ide-compile-plan (root kind &optional file)
+    "(DIRECTORY . COMMAND) that builds ROOT of KIND (FILE for `file')."
+    (pcase kind
+      ;; TI's messages name files relative to the Debug folder.
+      ('ccs (cons (file-name-as-directory (expand-file-name "Debug" root))
+                  (format "%s build %s"
+                          (shell-quote-argument (my/repo-file "ide/ccs.sh"))
+                          (shell-quote-argument (directory-file-name root)))))
+      ('make (cons root "make -k"))
+      ('file (cons (file-name-directory file) (my/ide-gcc-command file)))))
+
+  (defun my/ide-run-plan (root kind &optional file)
+    "(DIRECTORY . COMMAND) that builds and runs ROOT of KIND, in a shell."
+    (pcase kind
+      ('ccs (let ((script (shell-quote-argument (my/repo-file "ide/ccs.sh")))
+                  (dir (shell-quote-argument (directory-file-name root))))
+              (cons root (format "%s build %s && %s load %s" script dir script dir))))
+      ('make (cons root "make run"))
+      ('file (cons (file-name-directory file)
+                   (format "%s && ./%s" (my/ide-gcc-command file)
+                           (shell-quote-argument
+                            (file-name-nondirectory (my/ide-c-out file))))))))
+
+  (defun my/ide-compile ()
+    "Build this project (see the notes above `my/ide-kind')."
+    (interactive)
+    (let* ((root (my/ide-root))
+           (kind (my/ide-kind root))
+           (plan (my/ide-compile-plan root kind (and (eq kind 'file) (my/ide-c-file)))))
+      (save-some-buffers t (lambda () (and buffer-file-name
+                                           (file-in-directory-p buffer-file-name root))))
+      (make-directory (car plan) t)
+      (let ((default-directory (car plan)))
+        (compile (cdr plan)))))
+
+  (defun my/ide-run ()
+    "Build this project and run it in the IDE's terminal."
+    (interactive)
+    (let* ((root (my/ide-root))
+           (kind (my/ide-kind root))
+           (plan (my/ide-run-plan root kind (and (eq kind 'file) (my/ide-c-file))))
+           (win (or (my/ide-role-window 'terminal)
+                    (split-window (window-main-window) -12 'below))))
+      (save-some-buffers t (lambda () (and buffer-file-name
+                                           (file-in-directory-p buffer-file-name root))))
+      (set-window-parameter win 'my/role 'terminal)
+      (set-window-dedicated-p win nil)
+      (with-selected-window win
+        (my/ide-terminal root))
+      (set-window-dedicated-p win 'my/ide)
+      (select-window win)
+      (evil-insert-state)
+      (with-current-buffer (window-buffer win)
+        (term-send-raw-string
+         (format "cd %s && %s\n" (shell-quote-argument (car plan)) (cdr plan))))))
+
+  (defun my/ide-debug ()
+    "Debug this program in gdb, with its windows. C2000: offer the CCS window."
+    (interactive)
+    (let* ((root (my/ide-root))
+           (kind (my/ide-kind root)))
+      (if (eq kind 'ccs)
+          (when (y-or-n-p "C2000 has no gdb: debug it in the Code Composer Studio window? ")
+            (my/ide-ccs-window))
+        (let ((program (if (eq kind 'file)
+                           (let* ((file (my/ide-c-file)) (out (my/ide-c-out file)))
+                             (unless (file-newer-than-file-p out file)
+                               (user-error "Build it first (SPC a i b): %s is missing or older than %s"
+                                           (file-name-nondirectory out)
+                                           (file-name-nondirectory file)))
+                             out)
+                         (read-file-name "Program to debug: " root nil t))))
+          (setq gdb-many-windows t
+                gdb-show-main t
+                ;; Don't stop to ask about downloading debug info for libc.
+                gdb-debuginfod-enable-setting nil)
+          (let ((default-directory (file-name-directory program)))
+            (gdb (format "gdb -i=mi %s" (shell-quote-argument program))))))))
+
+  (defun my/ide-ccs-window ()
+    "Start Code Composer Studio 12.8.1 (its own window)."
+    (interactive)
+    (let ((exe (cl-find-if #'file-executable-p
+                           (list (expand-file-name "~/ti/ccs1281/ccs/eclipse/ccstudio")
+                                 "/opt/ti/ccs1281/ccs/eclipse/ccstudio"))))
+      (unless exe
+        (user-error "Code Composer Studio isn't installed: python3 ~/git/personalemacs/setup/setup.py --only ccs"))
+      (start-process "ccstudio" nil exe)
+      (message "Code Composer Studio is starting (it takes a moment)")))
+
+  ;; TI's compiler: "../src/main.c", line 12: error #20: ...  (and warnings,
+  ;; and remarks, which count as notes).
+  (with-eval-after-load 'compile
+    (add-to-list 'compilation-error-regexp-alist-alist
+                 '(ti-cgt
+                   "^\"\\([^\"\n]+\\)\", line \\([0-9]+\\): \\(?:fatal error\\|error\\|\\(warning\\)\\|\\(remark\\)\\)"
+                   1 2 nil (3 . 4)))
+    (add-to-list 'compilation-error-regexp-alist 'ti-cgt))
+
+  ;; ---- ide-mode: 3-way merge (SPC a i m, SPC a i M) ---------------------------
+  ;; A file with merge conflicts opens in a 3-way merge (Ediff), four panes:
+  ;;   yours (A)       | theirs (B)
+  ;;   the result      | the ancestor (what both sides started from)
+  ;; The keys go in the little control window at the bottom:
+  ;;   n / p   next / previous conflict     a / b   take yours / theirs
+  ;;   +       keep both                     ?       all the keys
+  ;;   q       done (y to confirm): saves the result, stages it when no
+  ;;           conflict is left, and puts the IDE back as it was
+  ;; Not in a conflicted file: it asks which one (git's list of conflicts).
+  ;; SPC a i M asks Claude to resolve the file's conflicts instead, and shows
+  ;; its pane: it explains each choice, you check the diff.
+  (defun my/ide-conflicted-files (root)
+    "Files in ROOT's repo with merge conflicts, relative to the repo's top."
+    (let ((default-directory (file-name-as-directory root)))
+      (with-temp-buffer
+        (when (eql 0 (process-file "git" nil t nil
+                                   "diff" "--name-only" "--diff-filter=U"))
+          (split-string (buffer-string) "\n" t)))))
+
+  (defun my/ide-conflict-file (root)
+    "This buffer's file if it has conflicts, else one picked from ROOT's."
+    (let ((top (or (locate-dominating-file root ".git")
+                   (user-error "%s isn't in a git repo" (abbreviate-file-name root))))
+          (files (my/ide-conflicted-files root)))
+      (unless files
+        (user-error "No merge conflicts in %s" (abbreviate-file-name root)))
+      (let ((here (and buffer-file-name
+                       (file-relative-name buffer-file-name top))))
+        (expand-file-name
+         (if (member here files) here
+           (completing-read "3-way merge which file? " files nil t))
+         top))))
+
+  (defun my/ide-merge ()
+    "3-way merge of a conflicted file: yours, theirs, their ancestor, the result."
+    (interactive)
+    (let* ((root (my/ide-root))
+           (file (my/ide-conflict-file root)))
+      (require 'magit)
+      (set-frame-parameter nil 'my/ide-merging file)
+      ;; From a buffer of its own: magit closes FILE's buffer first, and the
+      ;; folder bound in it would go with it (Emacs would carry on in some
+      ;; other buffer's folder).
+      (with-temp-buffer
+        (setq default-directory (file-name-directory file))
+        (magit-ediff-resolve-all (file-relative-name file (magit-toplevel))))))
+
+  (defun my/ide-merge-done ()
+    "After SPC a i m's merge: the file back in the editor, and magit's
+FILE.ORIG backup gone once no conflict is left."
+    (when-let ((file (frame-parameter nil 'my/ide-merging)))
+      (set-frame-parameter nil 'my/ide-merging nil)
+      (let ((orig (concat file ".ORIG")))
+        (when (and (file-exists-p orig)
+                   (not (with-temp-buffer
+                          (insert-file-contents file)
+                          (re-search-forward "^<<<<<<< " nil t))))
+          (delete-file orig)))
+      (when-let ((win (my/ide-role-window 'editor)))
+        (set-window-buffer win (find-file-noselect file))
+        (select-window win))))
+  (with-eval-after-load 'magit-ediff
+    (add-hook 'magit-ediff-quit-hook #'my/ide-merge-done t))
+
+  (defun my/ide-merge-claude ()
+    "Ask this project's Claude to resolve a conflicted file, and show it."
+    (interactive)
+    (let* ((root (my/ide-root))
+           (file (my/ide-conflict-file root)))
+      (my/ide-ai-show "claude")
+      (let ((session (or (my/claude-session-in root)
+                         (user-error "Claude is starting: try SPC a i M again in a moment"))))
+        (claude-code-ide-send-prompt
+         (format "Resolve the git merge conflicts in %s. Read both sides and the history (git log --merge -p) to keep what each side meant; explain each choice in one line. Don't stage or commit."
+                 (file-relative-name file root))
+         session))))
+
+  ;; ---- ide-mode: images and OCR (SPC a i p, SPC a i o) ------------------------
+  ;; SPC a i p  the picture on the clipboard (copy one, or Print Screen with
+  ;;            Ctrl) goes to the AI pane: Claude gets the picture itself;
+  ;;            Copilot and your server get its text, read by OCR. Nothing
+  ;;            on the clipboard: drag over part of the screen to grab it.
+  ;; SPC a i o  OCR only: the text of that picture onto the clipboard.
+  ;; Pictures are kept in ~/.cache/ide-shots/. OCR needs tesseract:
+  ;;   sudo apt install tesseract-ocr
+  (defvar my/ide-shots-directory (expand-file-name "~/.cache/ide-shots/"))
+
+  (defun my/ide-clipboard-image-p ()
+    "Non-nil if the clipboard holds a PNG picture."
+    (with-temp-buffer
+      (and (eql 0 (call-process "xclip" nil t nil
+                                "-selection" "clipboard" "-t" "TARGETS" "-o"))
+           (progn (goto-char (point-min))
+                  (re-search-forward "^image/png$" nil t)))))
+
+  (defun my/ide-grab-image ()
+    "Save the clipboard's picture, or a screen area you drag over, as a PNG.
+Returns its file name."
+    (make-directory my/ide-shots-directory t)
+    (let ((file (expand-file-name (format-time-string "shot-%Y%m%d-%H%M%S.png")
+                                  my/ide-shots-directory)))
+      (if (my/ide-clipboard-image-p)
+          (call-process "xclip" nil (list :file file) nil
+                        "-selection" "clipboard" "-t" "image/png" "-o")
+        (message "Drag over the part of the screen to grab (Esc cancels)")
+        (call-process "gnome-screenshot" nil nil nil "-a" "-f" file))
+      (unless (and (file-exists-p file)
+                   (> (file-attribute-size (file-attributes file)) 0))
+        (ignore-errors (delete-file file))
+        (user-error "No picture: nothing on the clipboard, and no area grabbed"))
+      file))
+
+  (defun my/ide-ocr (file)
+    "The text in picture FILE, read by tesseract."
+    (unless (executable-find "tesseract")
+      (user-error "OCR needs tesseract: sudo apt install tesseract-ocr"))
+    (with-temp-buffer
+      (unless (eql 0 (call-process "tesseract" nil (list t nil) nil file "-"))
+        (user-error "tesseract couldn't read %s" (abbreviate-file-name file)))
+      (string-trim (buffer-string))))
+
+  (defun my/ide-paste-image ()
+    "Send a picture to the AI pane (see the notes above)."
+    (interactive)
+    (let* ((file (my/ide-grab-image))
+           (server (or (frame-parameter nil 'my/ide-ai) "claude")))
+      (my/ide-ai-show server)
+      (let ((buf (window-buffer (my/ide-ai-window))))
+        (pcase server
+          ;; Claude reads the picture from its path: it shows as [Image #n].
+          ("claude" (with-current-buffer buf
+                      (eat-term-send-string eat-terminal (concat file " "))))
+          ("copilot" (with-current-buffer buf
+                       (eat-term-send-string eat-terminal (my/ide-ocr file))))
+          (_ (with-current-buffer buf
+               (goto-char (point-max))
+               (insert (my/ide-ocr file)))))
+        (message "Added %s to %s" (abbreviate-file-name file) server))))
+
+  (defun my/ide-ocr-to-clipboard ()
+    "OCR a picture (clipboard, or a screen area) and copy its text."
+    (interactive)
+    (let ((text (my/ide-ocr (my/ide-grab-image))))
+      (if (string-empty-p text)
+          (message "No text found in the picture")
+        (kill-new text)
+        (message "Copied %d characters: %s" (length text)
+                 (truncate-string-to-width (car (split-string text "\n")) 50 nil nil "…")))))
+
+  (spacemacs/set-leader-keys
+    "aib" #'my/ide-compile
+    "air" #'my/ide-run
+    "aid" #'my/ide-debug
+    "aiD" #'my/ide-ccs-window
+    "aim" #'my/ide-merge
+    "aiM" #'my/ide-merge-claude
+    "aip" #'my/ide-paste-image
+    "aio" #'my/ide-ocr-to-clipboard)
 
   ;; ---- Every new window gets the layout, behind a cutscene ---------------
   ;; Each new Emacs window with nothing to open (the GUI at startup, and

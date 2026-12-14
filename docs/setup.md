@@ -47,7 +47,8 @@ The repo at `~/git/personalemacs` (see above).
 sudo apt install -y git curl wget zsh vim xclip ripgrep gh python3 python3-pip \
   perl unzip fontconfig emacs fonts-dejavu-core \
   build-essential autoconf automake pkg-config \
-  libpoppler-glib-dev libpoppler-private-dev libpng-dev zlib1g-dev
+  libpoppler-glib-dev libpoppler-private-dev libpng-dev zlib1g-dev \
+  clangd gdb tesseract-ocr
 ```
 
 - `emacs`: Mint 22's is 29.3, the version this config is tested on.
@@ -58,6 +59,10 @@ sudo apt install -y git curl wget zsh vim xclip ripgrep gh python3 python3-pip \
 - `build-essential` … `zlib1g-dev`: pdf-tools builds its PDF server
   (`epdfinfo`) the first time you open a PDF in Emacs.
 - `gh`: GitHub CLI, used to log in for `git push` and to file issues.
+- `clangd`, `gdb`: C in ide-mode (`SPC a i`): completion, errors as you
+  type and go-to-definition; `SPC a i d` debugs in gdb.
+- `tesseract-ocr`: reads the text in pictures pasted to the AI pane
+  (`SPC a i p`, `SPC a i o`).
 
 ### 3. fonts: Space Mono
 

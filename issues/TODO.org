@@ -116,7 +116,13 @@ issues (one heading = one issue). Needs ~gh auth login~.
 A nice, fully featured git setup that clearly shows what's going on.
 Maybe a new alias: a supercharged git status / summary.
 
-*** TODO 3-way merge + Claude
+*** CHECK 3-way merge + Claude
+Done: ~SPC a i m~ opens a conflicted file (this one, or picked from git's
+list) in a 3-way merge: yours | theirs, the result, the common ancestor.
+~n~ / ~p~ move between conflicts, ~a~ / ~b~ take a side, ~q~ saves and
+stages it when no conflict is left. ~SPC a i M~ asks Claude to resolve it
+instead. To test: make a conflict (two branches change the same line,
+~git merge~), open the file, ~SPC a i m~.
 *** CHECK Alt-Enter puts the new TODO above the current line, not below
 Was: with the cursor at the start of a heading (where j / k leave it),
 Org's M-RET added the new heading above it.
@@ -129,27 +135,37 @@ Want: a separate Emacs window (so the startup layout isn't disturbed) that
 works like VS Code: project explorer, editor, terminal, an AI pane toggled
 like Copilot that asks claude / copilot / personal AI server, full project
 context, and it knows whether we're in C, Python, Bash or Lisp.
-Done (first part): ~SPC a i i~ opens the project's IDE window (explorer,
-editor, its own terminal); ~SPC a i a~ shows / hides the AI pane, asking the
-first time; ~SPC a i s~ switches AI. To test: ~SPC a i i~ from a file in a
-repo, then ~SPC a i a~ three times (asks, hides, comes back without asking).
+Was (first try): the IDE window came up as a copy of the window it was
+opened from (Spacemacs's layouts pasted it over the new window).
+Fix: the IDE window has a layout of its own (~SPC l~ shows it as "IDE:
+NAME"), forgotten when the window closes. The AI pane is Claude, on the
+right, without asking; ~SPC a i a~ or ~Ctrl+Alt+B~ (also while typing in
+Claude) shows / hides it; ~SPC a i s~ switches AI. To test: ~SPC a i i~
+from a file in a repo, then ~Ctrl+Alt+B~ three times.
 Still to do, in order:
-**** TODO Language-aware: C, Python, Bash, Lisp
-LSP per language (lsp layer is on): c-c++ layer + clangd, pyright,
-bash-language-server; compile / run / test keys per language. None of the
-servers are installed yet.
-**** TODO Debugger for native C
-gdb is installed: dap-mode (or ~M-x gdb~ with many windows) inside the IDE
-window.
-**** TODO Chat window that takes pasted images (OCR)
-Paste a screenshot into the AI chat; OCR it with tesseract (not installed)
-and / or send it as an image to servers that take images.
-**** TODO CCS 12.8.1 debugger (C2000) in ide-mode
-C2000 has no gdb, so no dap / gdb route. Research: drive CCS's Debug Server
-Scripting (~dss.sh~) from Emacs (load, run, halt, breakpoints, read
-variables), and CCS's headless build
-(~eclipse -noSplash -application com.ti.ccstudio.apps.projectBuild~) for
-compile errors in Emacs.
+**** CHECK C: build, run, debug, clangd
+~SPC a i b~ builds (a lone .c file with gcc, a Makefile with make, a CCS
+project with CCS), errors jumpable; ~SPC a i r~ builds and runs in the
+IDE's terminal; ~SPC a i d~ debugs in gdb with its windows. clangd (c-c++
+layer) needs ~sudo apt install clangd~ and an Emacs restart. To test: in
+~/git/andurillInterview, open reverse.c, ~SPC a i r~, then ~SPC a i d~.
+**** TODO Language-aware: Python, Bash, Lisp
+LSP per language (lsp layer is on): pyright, bash-language-server;
+compile / run / test keys per language.
+**** CHECK Chat window that takes pasted images (OCR)
+~SPC a i p~: the clipboard's picture (or a screen area you drag over) goes
+to the AI pane: Claude gets the picture, Copilot / your server its OCR
+text. ~SPC a i o~: OCR text onto the clipboard. OCR needs
+~sudo apt install tesseract-ocr~. To test: copy a screenshot, ~SPC a i p~.
+**** CHECK CCS 12.8.1 (C2000) in ide-mode
+=ide/ccs.sh= builds a CCS project without the CCS window (~SPC a i b~, own
+workspace in =~/.cache/ccs-headless=) and loads + runs it on the board
+(~SPC a i r~, TI's loadti, needs the XDS110 plugged in: untested).
+~SPC a i D~ opens CCS. Both F28335 projects fail to build: they need
+=DSP2833x_McBSP.h= (C2000Ware's DSP2833x headers), which isn't on the
+machine. Still to do: C2000 debugging from Emacs through DSS (breakpoints,
+variables); clangd for CCS projects (a compile_commands.json from the
+build's cl2000 commands).
 
 ** Later
 *** TODO Make a Linux backup of this ThinkPad

@@ -98,7 +98,12 @@ must be among the states of that `evil-define-key'."
                   my/org-meta-return-below
                   my/ide-open my/ide-build my/ide-terminal my/ide-ai-toggle
                   my/ide-ai-switch my/ide-ai-show my/ide-ai-check
-                  my/ide-copilot-buffer my/ide-server-buffer my/ide-server-from-url))
+                  my/ide-copilot-buffer my/ide-server-buffer my/ide-server-from-url
+                  my/ide-role-window my/repo-file my/ide-kind my/ide-compile my/ide-run
+                  my/ide-debug my/ide-ccs-window my/ide-merge my/ide-merge-claude
+                  my/ide-paste-image my/ide-ocr-to-clipboard my/ide-grab-image
+                  my/ide-forget-layout my/ide-fresh-workspace my/ide-explorer-width
+                  my/ide-merge-done))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -718,39 +723,42 @@ it; a [ ] box carries over."
   (should-error (my/ide-server-from-url "host:11434/v1") :type 'user-error))
 
 (ert-deftest st-ide-ai-pane-toggles ()
-  "SPC a i a: the first time it asks and opens the pane; then it hides it,
-and shows the same chat again without asking."
-  (dolist (f '(my/ide-ai-window my/ide-ai-ask my/ide-ai-toggle my/ide-ai-show))
+  "SPC a i a: opens Claude on the right without asking; then hides it (back
+to the editor), and shows the same chat again."
+  (dolist (f '(my/ide-ai-window my/ide-role-window my/ide-ai-toggle my/ide-ai-show))
     (st-load 'defun f))
-  (st-load 'defconst 'my/ide-ai-servers)
-  (st-load 'defvar 'my/ide-ai-last)
   (set-frame-size (selected-frame) 200 50)
   (delete-other-windows)
   (set-frame-parameter nil 'my/ide-ai nil)
+  (set-window-parameter (selected-window) 'my/role 'editor)
   (let ((asked 0)
+        (editor (selected-window))
         (chat (get-buffer-create "*claude-code[proj]*")))
     (unwind-protect
         (cl-letf (((symbol-function 'my/ide-root) (lambda () "/tmp/proj/"))
                   ((symbol-function 'my/ide-ai-check) #'ignore)
                   ((symbol-function 'completing-read)
-                   (lambda (&rest _) (cl-incf asked) "claude"))
+                   (lambda (&rest _) (cl-incf asked) "copilot"))
                   ((symbol-function 'my/claude-show-running)
                    (lambda (win _root) (set-window-buffer win chat) t)))
           (my/ide-ai-toggle)
-          (should (= asked 1))
+          (should (= asked 0))
           (let ((pane (my/ide-ai-window)))
             (should pane)
             (should (eq (window-buffer pane) chat))
             (should (eq (selected-window) pane))
+            (should (> (car (window-edges pane)) 0))       ; on the right
             (should (= 2 (length (window-list nil 'nomini)))))
           (my/ide-ai-toggle)
           (should-not (my/ide-ai-window))
+          (should (eq (selected-window) editor))
           (should (buffer-live-p chat))           ; hidden, still running
           (my/ide-ai-toggle)
-          (should (= asked 1))                    ; remembered for this window
+          (should (= asked 0))
           (should (eq (window-buffer (my/ide-ai-window)) chat)))
       (set-frame-parameter nil 'my/ide-ai nil)
       (delete-other-windows)
+      (set-window-parameter (selected-window) 'my/role nil)
       (kill-buffer chat))))
 
 (ert-deftest st-ide-ai-pane-not-opened-on-error ()
@@ -766,5 +774,150 @@ and shows the same chat again without asking."
     (should-error (my/ide-ai-show "copilot"))
     (should-not (my/ide-ai-window))
     (should (= 1 (length (window-list nil 'nomini))))))
+
+;;; ide-mode: build / run, merge, images
+
+(ert-deftest st-ide-keys ()
+  "SPC a i b/r/d/D/m/M/p/o, and Ctrl+Alt+B in Claude's and the IDE's terminals."
+  (let ((pairs (cl-loop for form in (st-find 'spacemacs/set-leader-keys)
+                        append (cl-loop for (k cmd) on (cdr form) by #'cddr
+                                        collect (cons k (st-unquote cmd))))))
+    (dolist (want '(("aib" . my/ide-compile) ("air" . my/ide-run)
+                    ("aid" . my/ide-debug) ("aiD" . my/ide-ccs-window)
+                    ("aim" . my/ide-merge) ("aiM" . my/ide-merge-claude)
+                    ("aip" . my/ide-paste-image) ("aio" . my/ide-ocr-to-clipboard)))
+      (should (eq (cdr (assoc (car want) pairs)) (cdr want)))))
+  (should (eq (st-key-command 'eat-mode-map "C-M-b" 'insert) 'my/ide-ai-toggle))
+  (should (eq (st-key-command 'term-raw-map "C-M-b" 'insert) 'my/ide-ai-toggle))
+  (should (cl-find-if (lambda (f) (equal (cdr f) '((kbd "C-M-b") #'my/ide-ai-toggle)))
+                      (st-find 'global-set-key))))
+
+(ert-deftest st-ide-c-layer ()
+  "The c-c++ layer is on, with clangd."
+  (should (cl-find-if (lambda (f) (equal f '(c-c++ :variables c-c++-backend 'lsp-clangd)))
+                      (st-find 'quote)
+                      :key (lambda (q) (and (listp (cadr q))
+                                            (cl-find-if (lambda (x) (eq (car-safe x) 'c-c++))
+                                                        (cadr q)))))))
+
+(defmacro st-in-temp-dir (&rest body)
+  "Run BODY with `dir' bound to a fresh temporary folder, removed after."
+  `(let ((dir (file-name-as-directory (make-temp-file "st-ide" t))))
+     (unwind-protect (progn ,@body)
+       (delete-directory dir t))))
+
+(ert-deftest st-ide-kind ()
+  "A .ccsproject makes a CCS project, a Makefile a make one, else a lone file."
+  (st-load 'defun 'my/ide-kind)
+  (st-in-temp-dir
+   (should (eq (my/ide-kind dir) 'file))
+   (write-region "" nil (expand-file-name "Makefile" dir))
+   (should (eq (my/ide-kind dir) 'make))
+   (write-region "" nil (expand-file-name ".ccsproject" dir))
+   (should (eq (my/ide-kind dir) 'ccs))))
+
+(ert-deftest st-ide-plans ()
+  "What b (build) and r (build and run) do for each kind of project."
+  (dolist (f '(my/ide-c-out my/ide-gcc-command my/ide-compile-plan my/ide-run-plan))
+    (st-load 'defun f))
+  (cl-letf (((symbol-function 'my/repo-file) (lambda (_) "/repo/ide/ccs.sh")))
+    (should (equal (my/ide-compile-plan "/p/" 'file "/p/src/reverse.c")
+                   '("/p/src/" . "gcc -std=c11 -Wall -Wextra -g -o reverse.out reverse.c")))
+    (should (equal (my/ide-run-plan "/p/" 'file "/p/src/reverse.c")
+                   '("/p/src/" . "gcc -std=c11 -Wall -Wextra -g -o reverse.out reverse.c && ./reverse.out")))
+    (should (equal (my/ide-compile-plan "/p/" 'make) '("/p/" . "make -k")))
+    (should (equal (my/ide-run-plan "/p/" 'make) '("/p/" . "make run")))
+    ;; TI's messages are relative to Debug/, so the build runs there.
+    (should (equal (my/ide-compile-plan "/my proj/" 'ccs)
+                   '("/my proj/Debug/" . "/repo/ide/ccs.sh build /my\\ proj")))
+    (should (equal (cdr (my/ide-run-plan "/p/" 'ccs))
+                   "/repo/ide/ccs.sh build /p && /repo/ide/ccs.sh load /p"))))
+
+(ert-deftest st-ide-ti-errors ()
+  "TI compiler messages become jumpable errors, warnings and notes."
+  (require 'compile)
+  (let ((entry (cdr (assq 'ti-cgt
+                          (progn (eval (car (cl-remove-if-not
+                                             (lambda (f) (equal (cadr f) ''compile))
+                                             (st-find 'with-eval-after-load)))
+                                       t)
+                                 compilation-error-regexp-alist-alist)))))
+    (should entry)
+    (dolist (case '(("\"../src/main.c\", line 12: error #20: identifier \"x\" is undefined"
+                     "../src/main.c" "12" nil nil)
+                    ("\"/p/inc/Dev.h\", line 117: fatal error #1965: cannot open source file"
+                     "/p/inc/Dev.h" "117" nil nil)
+                    ("\"../a.c\", line 3: warning #179-D: variable \"y\" was declared but never referenced"
+                     "../a.c" "3" "warning" nil)
+                    ("\"../a.h\", line 74: remark #230-D: trailing comma is nonstandard"
+                     "../a.h" "74" nil "remark")))
+      (should (string-match (car entry) (car case)))
+      (should (equal (match-string 1 (car case)) (nth 1 case)))
+      (should (equal (match-string 2 (car case)) (nth 2 case)))
+      (should (equal (match-string 3 (car case)) (nth 3 case)))
+      (should (equal (match-string 4 (car case)) (nth 4 case))))))
+
+(ert-deftest st-ide-conflicts ()
+  "git's list of conflicted files; this buffer's file when it's one of them."
+  (dolist (f '(my/ide-conflicted-files my/ide-conflict-file))
+    (st-load 'defun f))
+  (st-in-temp-dir
+   (let ((default-directory dir)
+         (process-environment (append '("GIT_AUTHOR_NAME=t" "GIT_AUTHOR_EMAIL=t@t"
+                                        "GIT_COMMITTER_NAME=t" "GIT_COMMITTER_EMAIL=t@t"
+                                        "GIT_CONFIG_GLOBAL=/dev/null")
+                                      process-environment)))
+     (cl-flet ((git (&rest args) (should (eql 0 (apply #'call-process "git" nil nil nil args))))
+               (put (name text) (write-region text nil (expand-file-name name dir))))
+       (git "init" "-q" "-b" "main")
+       (put "a.c" "one\n") (put "b.c" "b\n")
+       (git "add" ".") (git "commit" "-qm" "base")
+       (should-error (my/ide-conflict-file dir) :type 'user-error)  ; none yet
+       (git "checkout" "-qb" "side") (put "a.c" "side\n") (git "commit" "-qam" "side")
+       (git "checkout" "-q" "main") (put "a.c" "main\n") (git "commit" "-qam" "main")
+       (call-process "git" nil nil nil "merge" "-q" "side")
+       (should (equal (my/ide-conflicted-files dir) '("a.c")))
+       (with-temp-buffer
+         (setq buffer-file-name (expand-file-name "a.c" dir))
+         (should (equal (my/ide-conflict-file dir) (expand-file-name "a.c" dir))))
+       (with-temp-buffer
+         (setq buffer-file-name (expand-file-name "b.c" dir))
+         (cl-letf (((symbol-function 'completing-read)
+                    (lambda (_p files &rest _) (car files))))
+           (should (equal (my/ide-conflict-file dir) (expand-file-name "a.c" dir)))))))))
+
+(ert-deftest st-ide-merge-done ()
+  "After the merge: FILE.ORIG goes only when no conflict is left; the file
+is back in the editor."
+  (dolist (f '(my/ide-role-window my/ide-merge-done))
+    (st-load 'defun f))
+  (st-in-temp-dir
+   (let ((file (expand-file-name "m.c" dir))
+         (orig (expand-file-name "m.c.ORIG" dir)))
+     (delete-other-windows)
+     (set-window-parameter (selected-window) 'my/role 'editor)
+     (unwind-protect
+         (progn
+           (write-region "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> side\n" nil file)
+           (write-region "x" nil orig)
+           (set-frame-parameter nil 'my/ide-merging file)
+           (my/ide-merge-done)
+           (should (file-exists-p orig))              ; still conflicted
+           (kill-buffer (get-file-buffer file))
+           (write-region "b\n" nil file)
+           (set-frame-parameter nil 'my/ide-merging file)
+           (my/ide-merge-done)
+           (should-not (file-exists-p orig))
+           (should (equal (buffer-file-name (window-buffer (selected-window))) file))
+           (should-not (frame-parameter nil 'my/ide-merging)))
+       (set-window-parameter (selected-window) 'my/role nil)
+       (when-let ((b (get-file-buffer file))) (kill-buffer b))))))
+
+(ert-deftest st-ide-ocr-hint ()
+  "Without tesseract, OCR says how to install it."
+  (st-load 'defun 'my/ide-ocr)
+  (cl-letf (((symbol-function 'executable-find) #'ignore))
+    (should (string-match-p "apt install tesseract-ocr"
+                            (cadr (should-error (my/ide-ocr "/x.png") :type 'user-error))))))
 
 ;;; test_spacemacs.el ends here

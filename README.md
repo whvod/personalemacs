@@ -26,6 +26,7 @@ Step by step, and what to do by hand afterwards: [docs/setup.md](docs/setup.md).
 | [`setup/`](setup/) | `setup.py`: zero to this machine |
 | [`docs/`](docs/) | [setup](docs/setup.md), [cheat sheet](docs/cheatsheet.md) of keys and commands, [learning notes](docs/learn-notes.md) |
 | [`git/`](git/) | feature: custom git commands (`git summary`, `last`, `since`, ...) |
+| [`ide/`](ide/) | feature: `ccs.sh`, Code Composer Studio builds and board loads from the command line (ide-mode's `SPC a i b` / `r`, and Claude) |
 | [`quirky/`](quirky/) | feature: the pet, `git commit --ai`, the rubber duck ([README](quirky/README.md)) |
 | [`issues/`](issues/) | the backlog, [`TODO.org`](issues/TODO.org), and GitHub issue drafts |
 | `.unit_tests/`, `.githooks/`, `.github/` | tests, the pre-push gate, GitHub Actions |

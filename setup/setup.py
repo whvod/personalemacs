@@ -57,6 +57,8 @@ APT_PACKAGES = [
     # pdf-tools builds its epdfinfo server on first use
     "build-essential", "autoconf", "automake", "pkg-config",
     "libpoppler-glib-dev", "libpoppler-private-dev", "libpng-dev", "zlib1g-dev",
+    # ide-mode (SPC a i): C completion / errors, C debugging, OCR of pasted pictures
+    "clangd", "gdb", "tesseract-ocr",
 ]
 
 SPACE_MONO = ["Regular", "Bold", "Italic", "BoldItalic"]

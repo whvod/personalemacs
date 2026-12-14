@@ -3,7 +3,7 @@
 
 . "$(dirname "$0")/lib.sh"
 
-for f in git/*.sh .unit_tests/*.sh .githooks/*; do
+for f in git/*.sh ide/*.sh .unit_tests/*.sh .githooks/*; do
   [ -f "$f" ] && check "sh -n $f" sh -n "$f"
 done
 
