@@ -137,6 +137,8 @@ must be among the states of that `evil-define-key'."
                   my/ide-reset-ide-layout my/claude-classic-mode my/claude-scroll-bar
                   my/merge-button my/merge-choose my/merge-click my/merge-status
                   my/merge-bar my/merge-buttons-refresh my/merge-nav
+                  my/drag-line-keep-going my/process-resize-after-drag
+                  my/process-resize-after-drop my/claude-mode-line my/gc-when-idle
                   my/qutebrowser-edit-setup))
     (should (st-def 'defun name))))
 
@@ -1027,8 +1029,9 @@ explorer), a wider one stays, and the cursor lands in the editor."
   (dolist (f '(my/ide-snap-watch my/ide-snap-check))
     (st-load 'defun f))
   (st-load 'defvar 'my/ide-snap-timer)
-  (let ((snapped 0))
-    (cl-letf (((symbol-function 'my/ide-snap) (lambda () (cl-incf snapped))))
+  (let ((snapped 0) (resized 0))
+    (cl-letf (((symbol-function 'my/ide-snap) (lambda () (cl-incf snapped)))
+              ((symbol-function 'my/process-resize-after-drop) (lambda () (cl-incf resized))))
       (let ((track-mouse nil))
         (my/ide-snap-watch (selected-frame)))
       (should-not my/ide-snap-timer)              ; not a drag: nothing to do
@@ -1040,6 +1043,7 @@ explorer), a wider one stays, and the cursor lands in the editor."
       (let ((track-mouse nil))
         (my/ide-snap-check (selected-frame) (float-time)))
       (should (= snapped 1))
+      (should (= resized 1))                      ; terminals sized at the drop
       (should-not my/ide-snap-timer))))
 
 (ert-deftest st-explorer-click-opens-files-and-folders ()
@@ -1401,12 +1405,17 @@ changed words are light on green, and each side's tag is dark on bright."
 scroll bar, scrolling is by pixels, and the buffer keeps a long chat."
   (dolist (f '(my/claude-classic-mode my/claude-scroll-bar my/claude-buffer-p))
     (st-load 'defun f))
-  (should (equal (process-lines-ignore-status "sh" "-c" "echo $CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")
-                 '("")))
-  (should (equal (my/claude-classic-mode
-                  (lambda () (getenv "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")))
-                 "1"))
-  (should-not (getenv "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")) ; only for Claude
+  ;; Run from a Claude that Emacs started, the tests inherit the variable:
+  ;; start without it.
+  (let ((process-environment
+         (cl-remove-if (lambda (e) (string-prefix-p "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=" e))
+                       process-environment)))
+    (should (equal (process-lines-ignore-status "sh" "-c" "echo $CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")
+                   '("")))
+    (should (equal (my/claude-classic-mode
+                    (lambda () (getenv "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")))
+                   "1"))
+    (should-not (getenv "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN"))) ; only for Claude
   (should (cl-find-if (lambda (f) (equal (cdr f) '('claude-code-ide--create-terminal-session
                                                   :around #'my/claude-classic-mode)))
                       (st-find 'advice-add)))
@@ -1486,6 +1495,88 @@ runs; Undo only once something was chosen."
         (let ((bar (my/merge-bar (current-buffer) 1)))
           (should (string-match-p "you accepted incoming" bar))
           (should (string-match-p "↶ Undo" bar)))))))
+
+;;; Speed: drags, Claude's output, garbage collection
+
+(ert-deftest st-drag-keeps-going-over-fringes ()
+  "A drag of an edge isn't ended by a movement over a fringe or scroll bar."
+  (st-load 'defun 'my/drag-line-keep-going)
+  (let (installed)
+    (cl-letf (((symbol-function 'set-transient-map)
+               (lambda (map &rest _) (setq installed map))))
+      (my/drag-line-keep-going (lambda () (set-transient-map (make-sparse-keymap)))))
+    (dolist (area '(left-fringe right-fringe vertical-scroll-bar))
+      (should (eq (lookup-key installed (vector area)) installed))))
+  (should (cl-find-if (lambda (f) (equal (cdr f) '('mouse-drag-line :around #'my/drag-line-keep-going)))
+                      (st-find 'advice-add))))
+
+(ert-deftest st-terminals-resize-after-the-drop ()
+  "While an edge is dragged the terminals keep their size; once it's let
+go they get the new one, once."
+  (st-load 'defvar 'my/process-resize-pending)
+  (dolist (f '(my/process-resize-after-drag my/process-resize-after-drop))
+    (st-load 'defun f))
+  (let ((resized 0))
+    (cl-flet ((adjust () (cl-incf resized)))
+      (let ((track-mouse 'dragging))
+        (my/process-resize-after-drag #'adjust)
+        (my/process-resize-after-drag #'adjust))
+      (should (= resized 0))
+      (should my/process-resize-pending)
+      (cl-letf (((symbol-function 'window--adjust-process-windows)
+                 (lambda () (my/process-resize-after-drag #'adjust))))
+        (my/process-resize-after-drop)
+        (should (= resized 1))
+        (should-not my/process-resize-pending)
+        (my/process-resize-after-drop)            ; nothing held back: nothing
+        (should (= resized 1))))))
+
+(ert-deftest st-claude-plain-mode-line ()
+  "Claude's terminals get a plain mode line with their name; others don't."
+  (dolist (f '(my/claude-mode-line my/claude-buffer-p))
+    (st-load 'defun f))
+  (with-current-buffer (get-buffer-create "*claude-code[ide-demo:3]*")
+    (unwind-protect
+        (progn (my/claude-mode-line)
+               ;; (format-mode-line gives "" in batch: run its parts instead.)
+               (should (member " Claude · " mode-line-format))
+               (should (equal (eval (cadr (assq :eval mode-line-format)) t) "ide-demo:3")))
+      (kill-buffer)))
+  (with-current-buffer (get-buffer-create "*ide-term[x]*")
+    (unwind-protect
+        (progn (my/claude-mode-line)
+               (should-not (local-variable-p 'mode-line-format)))
+      (kill-buffer))))
+
+(ert-deftest st-gc-when-idle ()
+  "Garbage is collected when idle, once a quarter of the threshold piled up."
+  (st-load 'defun 'my/gc-when-idle)
+  (let (factor)
+    (cl-letf (((symbol-function 'garbage-collect-maybe) (lambda (f) (setq factor f))))
+      (my/gc-when-idle))
+    (should (eql factor 4)))
+  (should (cl-find-if (lambda (f) (equal (nth 2 f) '(run-with-idle-timer 10 t #'my/gc-when-idle)))
+                      (st-find 'setq))))
+
+(ert-deftest st-restart-skips-closed-frames ()
+  "SPC q r doesn't stop on an emacsclient whose first frame was closed."
+  (st-load 'defun 'my/restart-skip-closed-frame)
+  (let ((client (make-pipe-process :name "st-client" :noquery t))
+        (dead (make-symbol "dead"))
+        called)
+    (unwind-protect
+        (cl-letf (((symbol-function 'frame-live-p) (lambda (f) (not (eq f dead)))))
+          (let ((fn (lambda (&rest _) (setq called t) '(restart-emacs-file . "x"))))
+            (process-put client 'frame dead)
+            (should-not (my/restart-skip-closed-frame fn (cons 'client client)))
+            (should-not called)
+            (process-put client 'frame (selected-frame))
+            (should (my/restart-skip-closed-frame fn (cons 'client client)))
+            (should called)))
+      (delete-process client)))
+  (should (cl-find-if (lambda (f) (equal (cdr f) '('restart-emacs--record-tty-file :around
+                                                   #'my/restart-skip-closed-frame)))
+                      (st-find 'advice-add))))
 
 (ert-deftest st-qutebrowser-edit ()
   "Text opened from qutebrowser gets the send-it-back line; other files don't."

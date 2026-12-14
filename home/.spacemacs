@@ -976,9 +976,48 @@ before packages are loaded."
         (set-window-scroll-bars win 12 'right))))
   (add-hook 'eat-mode-hook #'my/claude-scroll-bar)
 
+  ;; Claude's panes get a plain mode line. Emacs works out where Claude's
+  ;; cursor is on screen after each bit of Claude's output, and that rebuilt
+  ;; Spacemacs's mode line every time: half the work of showing the output.
+  (defface my/claude-mode-line-mark '((t :foreground "#d97757" :weight bold))
+    "The ✻ on a Claude pane's mode line.")
+  (defun my/claude-mode-line ()
+    "In a Claude terminal: a plain mode line, its name (*claude-code[NAME]*)."
+    (when (my/claude-buffer-p (current-buffer))
+      (setq-local mode-line-format
+                  '(" " (:propertize "✻" face my/claude-mode-line-mark)
+                    " Claude · "
+                    (:eval (replace-regexp-in-string
+                            "\\`\\*claude-code\\[\\|\\]\\*\\'" "" (buffer-name)))))))
+  (add-hook 'eat-mode-hook #'my/claude-mode-line)
+
   ;; The whole chat, not its last 128 KB, stays in the buffer.
   (setq eat-term-scrollback-size (* 4 1024 1024))
   (pixel-scroll-precision-mode 1)
+
+  ;; Garbage collection: with Spacemacs's 100 MB threshold each one stops
+  ;; Emacs for about half a second, every half minute or so while Claude
+  ;; writes. Do it while you're idle (10 s) instead, once a quarter of that
+  ;; has piled up, so it rarely lands while you type or drag.
+  (defun my/gc-when-idle ()
+    "Collect garbage if a quarter of `gc-cons-threshold' has piled up."
+    (garbage-collect-maybe 4))
+  ;; SPC q r (restart) saves your frames first, and for each one asks the
+  ;; emacsclient that opened it for that client's first frame. When that
+  ;; first frame has been closed since, the restart stopped with
+  ;; "frameset-filter-params: Wrong type argument: frame-live-p". A closed
+  ;; frame has nothing to save, so skip it.
+  (defun my/restart-skip-closed-frame (fn current &rest rest)
+    "Around `restart-emacs--record-tty-file': only for a client whose frame lives."
+    (let ((client (cdr current)))
+      (when (or (not (processp client))
+                (frame-live-p (process-get client 'frame)))
+        (apply fn current rest))))
+  (advice-add 'restart-emacs--record-tty-file :around #'my/restart-skip-closed-frame)
+
+  (defvar my/gc-idle-timer nil)
+  (when (timerp my/gc-idle-timer) (cancel-timer my/gc-idle-timer))
+  (setq my/gc-idle-timer (run-with-idle-timer 10 t #'my/gc-when-idle))
 
   ;; Only explicit copies (y, C-S-c, right-click > Copy) reach the clipboard.
   ;; Programs in the terminal can't put text there themselves: Claude
@@ -2048,7 +2087,46 @@ or closes."
       (setq my/ide-snap-timer nil)
       (when (frame-live-p frame)
         (with-selected-frame frame
-          (my/ide-snap)))))
+          (my/ide-snap)
+          (my/process-resize-after-drop)))))
+
+  ;; Dragging an edge, smoothly and as far as you like:
+  ;;   - Emacs ends a drag as soon as one mouse movement lands on something
+  ;;     its drag doesn't expect: a fringe (the thin strip down the side of
+  ;;     a window) or a scroll bar (Claude has one). When Emacs is busy the
+  ;;     edge runs behind the pointer, so that happened every few columns:
+  ;;     you could only drag a little at a time. They count as the drag now.
+  ;;   - Each column of a drag resized every terminal showing (Claude, the
+  ;;     IDE's), and Claude redrew its whole screen: half the time of each
+  ;;     step. Terminals get their new size once, when you let go.
+  (defun my/drag-line-keep-going (fn &rest args)
+    "Around `mouse-drag-line': movements over fringes and scroll bars go on
+with the drag instead of ending it."
+    (let ((set-map (symbol-function 'set-transient-map)))
+      (cl-letf (((symbol-function 'set-transient-map)
+                 (lambda (map &rest rest)
+                   (dolist (area '(left-fringe right-fringe vertical-scroll-bar
+                                   horizontal-scroll-bar tab-line))
+                     (define-key map (vector area) map))
+                   (apply set-map map rest))))
+        (apply fn args))))
+  (advice-add 'mouse-drag-line :around #'my/drag-line-keep-going)
+
+  (defvar my/process-resize-pending nil
+    "Non-nil when a drag held back resizing the terminals.")
+
+  (defun my/process-resize-after-drag (fn &rest args)
+    "Around `window--adjust-process-windows': not while an edge is dragged."
+    (if (eq track-mouse 'dragging)
+        (setq my/process-resize-pending t)
+      (setq my/process-resize-pending nil)
+      (apply fn args)))
+  (advice-add 'window--adjust-process-windows :around #'my/process-resize-after-drag)
+
+  (defun my/process-resize-after-drop ()
+    "The drag is over: give the terminals the size it held back."
+    (when my/process-resize-pending
+      (window--adjust-process-windows)))
 
   (defun my/ide-snap ()
     "Close the AI pane or the explorer if it is narrower than `my/ide-snap-columns';

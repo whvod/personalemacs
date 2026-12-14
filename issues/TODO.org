@@ -62,7 +62,7 @@ Claude's terminal and shell/compile output. To be tested: ~ls --color~ in
 
 
 ** Step 2: speed
-*** TODO Speed up Emacs: writing in todo.md was super slow
+*** DONE Speed up Emacs: writing in todo.md was super slow
 Do this before the autocomplete below, or that gets slower still.
 Lead: =home/.spacemacs= re-renders the markdown preview every 0.5 s while
 it's open (~my/markdown-preview-refresh-on-idle~). Was the preview open?
@@ -152,6 +152,9 @@ layer) needs ~sudo apt install clangd~ and an Emacs restart. To test: in
 **** TODO Language-aware: Python, Bash, Lisp
 LSP per language (lsp layer is on): pyright, bash-language-server;
 compile / run / test keys per language.
+**** TODO make sure 3 way merge has like arrows to click through various merge conflicts
+**** TODO add scroll bar to claude in emacs and ensure it scrolls cleanly and not jaggedy/jittery
+**** running list of whats left/whatd done/what files are left
 **** CHECK Chat window that takes pasted images (OCR)
 ~SPC a i p~: the clipboard's picture (or a screen area you drag over) goes
 to the AI pane: Claude gets the picture, Copilot / your server its OCR
