@@ -596,4 +596,65 @@ STACKED or side by side. Returns (EXPLORER A B)."
           (should (equal started (list (list "/other/" nil win)))))
       (kill-buffer buf))))
 
+;;; The cutscene covers the window from the start
+
+(ert-deftest st-startup-files-p ()
+  "Files on the command line count; options and their values don't."
+  (st-load 'defun 'my/startup-files-p)
+  (let ((command-line-args '("emacs")))
+    (should-not (my/startup-files-p)))
+  ;; SPC q r starts Emacs like this.
+  (let ((command-line-args '("emacs" "--resume-layouts" "--restart-emacs-desktop"
+                             "/tmp/restart-emacs-desktopX" "--eval" "(foo)")))
+    (should-not (my/startup-files-p)))
+  (let ((command-line-args '("emacs" "+12" "notes.org")))
+    (should (my/startup-files-p))))
+
+(ert-deftest st-early-cover-is-held-and-only-at-startup ()
+  "user-init covers the GUI's window, held, and only during startup."
+  (let* ((init (st-def 'defun 'dotspacemacs/user-init))
+         (calls nil))
+    (cl-labels ((walk (x) (when (consp x)
+                            (when (eq (car x) 'gojo-splash-start) (push x calls))
+                            (while (consp x) (walk (car x)) (setq x (cdr x))))))
+      (walk init))
+    (should (equal calls '((gojo-splash-start (selected-frame) nil 'hold))))
+    (should (string-match-p "after-init-time" (format "%S" init)))
+    (should (string-match-p "my/startup-files-p" (format "%S" init)))))
+
+(defvar st-released)
+(defvar st-stopped)
+
+(ert-deftest st-layout-build-releases-the-cutscene ()
+  "The held cutscene plays on once the build is over, even a failed one."
+  (st-load 'defun 'my/layout-frame-build)
+  (let ((st-released nil))
+    (cl-letf (((symbol-function 'my/take-fresh-start-note) #'ignore)
+              ((symbol-function 'my/startup-pick-now) (lambda () (error "No project")))
+              ((symbol-function 'my/ide-layout) #'ignore)
+              ((symbol-function 'gojo-splash-release) (lambda (f) (setq st-released f))))
+      (my/layout-frame-build (selected-frame))
+      (should (eq st-released (selected-frame))))))
+
+(ert-deftest st-layout-frame-holds-or-uncovers ()
+  "A window that gets the layout is covered, held; one that doesn't is uncovered."
+  (st-load 'defun 'my/layout-frame)
+  (let ((st-stopped nil) (started nil) (timers nil)
+        (frame (selected-frame)))
+    (cl-letf (((symbol-function 'gojo-splash-stop) (lambda (f) (setq st-stopped f)))
+              ((symbol-function 'gojo-splash-start) (lambda (&rest a) (setq started a)))
+              ((symbol-function 'run-with-timer) (lambda (&rest a) (push a timers)))
+              ((symbol-function 'set-frame-parameter) #'ignore))
+      (cl-letf (((symbol-function 'my/layout-frame-p) #'ignore))
+        (my/layout-frame frame)
+        (should (eq st-stopped frame))
+        (should-not started)
+        (should-not timers))
+      (setq st-stopped nil)
+      (cl-letf (((symbol-function 'my/layout-frame-p) (lambda (_) t)))
+        (my/layout-frame frame)
+        (should-not st-stopped)
+        (should (equal started (list frame nil 'hold)))
+        (should (equal (car timers) (list 0.3 nil #'my/layout-frame-build frame)))))))
+
 ;;; test_spacemacs.el ends here

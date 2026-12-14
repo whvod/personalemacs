@@ -13,8 +13,14 @@
 ;; underneath (the startup layout in home/.spacemacs) stays out of sight
 ;; until the blast clears.
 ;;
-;;   (gojo-splash-start FRAME ON-DONE)  cover FRAME; call ON-DONE at the end
-;;   M-x gojo-splash                    watch it over the current frame
+;; Started with HOLD, it waits on its opening shot (Gojo under the stars,
+;; "Opening your workspace…") until `gojo-splash-release': the frame can be
+;; covered the moment it appears, however long the work underneath takes,
+;; and the attack plays once that work is done.
+;;
+;;   (gojo-splash-start FRAME ON-DONE HOLD)  cover FRAME; call ON-DONE at the end
+;;   (gojo-splash-release FRAME)             a held cutscene plays on
+;;   M-x gojo-splash                         watch it over the current frame
 ;;
 ;; Pixels are two spaces with a background colour, as in the pet window,
 ;; drawn in a smaller font so the art is finer.  Each frame is computed
@@ -24,6 +30,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'face-remap)
 (require 'cursed-gotchi)
 
 ;;;; Settings
@@ -38,6 +45,23 @@
 
 (defcustom gojo-splash-fps 15
   "Frames per second to aim for (a busy Emacs drops some)."
+  :type 'integer)
+
+(defcustom gojo-splash-hold-at 0.85
+  "Story time (0 to 5) a held cutscene waits at: just before the blindfold
+comes up.  Until then the story is a still (only the stars move), so a
+held cutscene starts right there."
+  :type 'number)
+
+(defcustom gojo-splash-hold-max 20
+  "Seconds a held cutscene waits at most before playing on by itself."
+  :type 'number)
+
+(defcustom gojo-splash-load-fps 10
+  "Frames per second while Emacs is busy loading files (during startup, say),
+when timers can't run.  During startup a held cutscene only turns its
+spinner, which costs little; a playing one is drawn whole, which costs
+that loading some time."
   :type 'integer)
 
 (defcustom gojo-splash-pixel-size 12
@@ -243,8 +267,10 @@ flying out otherwise (Red pushes)."
                                    (/ (random 10000) 10000.0)
                                    (/ (random 6283) 1000.0))))))
 
-(defun gojo-splash--draw (cv tt)
+(defun gojo-splash--draw (cv tt &optional clock)
   "Paint the cutscene at story time TT (0 to 5 seconds) onto CV.
+CLOCK (default TT) keeps running while the story is held: the stars
+twinkle by it.
 
   0.0  stars; Gojo, blindfolded
   0.9  the blindfold comes up: the Six Eyes glow
@@ -283,7 +309,8 @@ flying out otherwise (Red pushes)."
     (dolist (st (gojo-splash--stars))
       (let* ((x (floor (* (nth 0 st) w)))
              (y (floor (* (nth 1 st) h)))
-             (b (* (- 1 dim) (+ 0.25 (* 0.75 (+ 0.5 (* 0.5 (sin (+ (* tt 2.5) (nth 2 st))))))))))
+             (b (* (- 1 dim) (+ 0.25 (* 0.75 (+ 0.5 (* 0.5 (sin (+ (* (or clock tt) 2.5)
+                                                                     (nth 2 st))))))))))
         (gojo-splash--light cv x y #xe9d5ff b)
         (when (> (nth 2 st) 5.6)            ; a few big ones get a cross
           (dolist (d '((1 . 0) (-1 . 0) (0 . 1) (0 . -1)))
@@ -435,10 +462,17 @@ Colours are rounded to 32 levels a channel so runs are longer."
 ;;;; Playing it in a child frame
 
 (cl-defstruct (gojo-splash--run (:copier nil))
-  parent child buffer timer start on-done
-  size              ; parent's (WIDTH . HEIGHT) the cover was fitted to
+  parent child timer start on-done
+  buffer art        ; the art and its caption: buffer and window
+  status status-win ; the status line under it: buffer and window.  Apart, so
+                    ; turning the spinner doesn't redraw the art (~1 ms, not ~30)
+  status-bg         ; the status line's background colour
+  resume            ; (WALL-TIME . STORY-TIME) the story runs on from; nil while held
+  last              ; when a frame was last drawn
+  drawn drawn-at    ; the story time the art was last drawn at, and when
+  size              ; (WIDTH HEIGHT CHAR-W CHAR-H) the cover was fitted to
   canvas pad        ; the canvas, and its left margin in screen pixels
-  scale             ; font height factor in the buffer
+  scale remaps      ; font height factor in the buffers, and their face remappings
   cap-h stat-h      ; heights of the two caption lines, in screen pixels
   widths            ; caption text -> width in screen pixels
   name)
@@ -470,14 +504,15 @@ Colours are rounded to 32 levels a channel so runs are longer."
                      (format "%s" (get-text-property 0 'face text)))))
     (or (gethash key (gojo-splash--run-widths run))
         (puthash key
-                 (save-excursion
-                   (goto-char (point-max))
-                   (let ((start (point)))
-                     (insert "\n" text)
-                     (prog1 (car (window-text-pixel-size
-                                  (frame-root-window (gojo-splash--run-child run))
-                                  (1+ start) (point)))
-                       (delete-region start (point)))))
+                 (with-current-buffer (gojo-splash--run-buffer run)
+                   (let ((inhibit-read-only t))
+                     (save-excursion
+                       (goto-char (point-max))
+                       (let ((start (point)))
+                         (insert "\n" text)
+                         (prog1 (car (window-text-pixel-size
+                                      (gojo-splash--run-art run) (1+ start) (point)))
+                           (delete-region start (point)))))))
                  (gojo-splash--run-widths run)))))
 
 (defun gojo-splash--caption-face (run size)
@@ -485,8 +520,9 @@ Colours are rounded to 32 levels a channel so runs are longer."
   (list :height (/ size (gojo-splash--run-scale run))))
 
 (defun gojo-splash--measure (run)
-  "Fit the canvas to the cover's window: how many art pixels fit."
-  (let* ((win (frame-root-window (gojo-splash--run-child run)))
+  "Fit the canvas to the cover's windows: how many art pixels fit, under
+them the status line's window, as high as that line."
+  (let* ((win (gojo-splash--run-art run))
          (inhibit-read-only t))
     (with-current-buffer (gojo-splash--run-buffer run)
       (erase-buffer)
@@ -503,32 +539,63 @@ Colours are rounded to 32 levels a channel so runs are longer."
                     (progn (insert (propertize "Ag✻" 'face (gojo-splash--caption-face run 1.1)))
                            (point))))
              (cap-h (round (* 1.5 (max ph (cdr cap)))))
-             (stat-h (round (* 1.3 (max ph (cdr stat)))))
+             (status (gojo-splash--run-status-win run))
+             (stat-h (let ((want (round (* 1.3 (max ph (cdr stat)))))
+                           (window-resize-pixelwise t))
+                       (ignore-errors
+                         (window-resize status (- want (window-pixel-height status)) nil t t))
+                       ;; The line fills its window, whatever height it got.
+                       (window-body-height status t)))
              (bw (window-body-width win t))
              (bh (window-body-height win t))
              (w (max 8 (/ bw pw)))
-             (h (max 8 (/ (- bh cap-h stat-h) ph))))
+             (h (max 8 (/ (- bh cap-h) ph))))
         (erase-buffer)
         (setf (gojo-splash--run-canvas run) (gojo-splash--canvas-create w h (/ ph (float pw)))
               (gojo-splash--run-pad run) (/ (- bw (* w pw)) 2)
-              (gojo-splash--run-cap-h run) cap-h
+              ;; The caption takes the pixels the art leaves over: no strip
+              ;; of another colour between it and the status line.
+              (gojo-splash--run-cap-h run) (max cap-h (- bh (* h ph)))
               (gojo-splash--run-stat-h run) stat-h)))))
 
+(defun gojo-splash--scale (run)
+  "Shrink the cover's font so art pixels are about `gojo-splash-pixel-size'
+wide, and paint its empty space night-sky colour (themes loading under it
+would otherwise repaint it)."
+  (let ((scale (min 1.0 (max 0.3 (/ gojo-splash-pixel-size
+                                    (* 2.0 (frame-char-width (gojo-splash--run-child run))))))))
+    (setf (gojo-splash--run-scale run) scale)
+    (dolist (cookie (gojo-splash--run-remaps run))
+      (with-current-buffer (car cookie)
+        (face-remap-remove-relative (cdr cookie))))
+    (setf (gojo-splash--run-remaps run)
+          (cl-loop for buffer in (list (gojo-splash--run-buffer run) (gojo-splash--run-status run))
+                   collect (with-current-buffer buffer
+                             (cons buffer (face-remap-add-relative
+                                           'default :height scale
+                                           :background (gojo-splash--hex gojo-splash--bg))))))))
+
 (defun gojo-splash--fit (run)
-  "Keep the cover the size of its frame (which may still be maximizing)."
+  "Keep the cover the size of its frame (which may still be maximizing),
+and its art fitted to the font (which changes while Emacs starts).
+Non-nil if it had to be refitted: everything must be drawn again."
   (let* ((parent (gojo-splash--run-parent run))
          (child (gojo-splash--run-child run))
-         (size (cons (frame-native-width parent) (frame-native-height parent))))
-    (unless (equal size (gojo-splash--run-size run))
-      (let ((frame-resize-pixelwise t))
-        (set-frame-size child (car size) (cdr size) t)
-        (set-frame-position child 0 0))
-      (setf (gojo-splash--run-size run) size)
-      (gojo-splash--measure run))
-    ;; Something (a new-frame hook) may have put another buffer there.
-    (let ((win (frame-root-window child)))
-      (unless (eq (window-buffer win) (gojo-splash--run-buffer run))
-        (set-window-buffer win (gojo-splash--run-buffer run))))))
+         (size (list (frame-native-width parent) (frame-native-height parent)
+                     (frame-char-width child) (frame-char-height child))))
+    (prog1 (unless (equal size (gojo-splash--run-size run))
+             (let ((frame-resize-pixelwise t))
+               (set-frame-size child (nth 0 size) (nth 1 size) t)
+               (set-frame-position child 0 0))
+             (setf (gojo-splash--run-size run) size)
+             (gojo-splash--scale run)
+             (gojo-splash--measure run)
+             t)
+      ;; Something (a new-frame hook) may have put another buffer there.
+      (dolist (wb (list (cons (gojo-splash--run-art run) (gojo-splash--run-buffer run))
+                        (cons (gojo-splash--run-status-win run) (gojo-splash--run-status run))))
+        (unless (eq (window-buffer (car wb)) (cdr wb))
+          (set-window-buffer (car wb) (cdr wb)))))))
 
 (defun gojo-splash--caption-line (run text color size line-h bg)
   "Insert TEXT centred, in COLOR at SIZE times the normal font, on a line
@@ -537,14 +604,15 @@ at least LINE-H pixels high, background BG."
                        (gojo-splash--caption-face run size)))
          (s (propertize (or text " ") 'face (append (list :foreground (gojo-splash--hex (or color 0)))
                                                      face)))
-         (win (frame-root-window (gojo-splash--run-child run)))
+         (win (gojo-splash--run-art run))
          (x (max 0 (/ (- (window-body-width win t) (gojo-splash--width run s)) 2))))
     (insert (propertize " " 'display `(space :align-to (,x)) 'face face)
             s
             (propertize "\n" 'face (append face '(:extend t)) 'line-height line-h))))
 
 (defun gojo-splash--status-line (run tt bg)
-  "Insert Claude's spinner and a shimmering \"Opening your workspace…\"."
+  "Insert Claude's spinner and a shimmering \"Opening your workspace…\".
+TT is the clock: it runs on while the story is held."
   (let* ((face (append (list :background (gojo-splash--hex bg))
                        (gojo-splash--caption-face run 1.1)))
          (text (gojo-splash--shimmer "Opening your workspace…" tt))
@@ -552,7 +620,7 @@ at least LINE-H pixels high, background BG."
          (glyph (propertize (aref gojo-splash--spinner (mod (floor (* tt 9)) 10))
                             'face (append (list :foreground (gojo-splash--hex gojo-splash--claude))
                                           face)))
-         (win (frame-root-window (gojo-splash--run-child run)))
+         (win (gojo-splash--run-art run))
          (tw (gojo-splash--width run (propertize (substring-no-properties text) 'face face)))
          (x (max 0 (/ (- (window-body-width win t) tw) 2)))
          (gap (round (* 2.2 (/ (gojo-splash--width run (propertize "MM" 'face face)) 2.0)))))
@@ -563,11 +631,13 @@ at least LINE-H pixels high, background BG."
             (propertize "\n" 'face (append face '(:extend t))
                         'line-height (gojo-splash--run-stat-h run)))))
 
-(defun gojo-splash--render (run tt)
-  "Draw story time TT into the cover."
+(defun gojo-splash--render (run tt &optional clock)
+  "Draw story time TT into the cover.  CLOCK (default TT) runs on while
+the story is held: stars, spinner and shimmer move by it."
   (let* ((cv (gojo-splash--run-canvas run))
+         (clock (or clock tt))
          (inhibit-read-only t))
-    (gojo-splash--draw cv tt)
+    (gojo-splash--draw cv tt clock)
     (with-current-buffer (gojo-splash--run-buffer run)
       (erase-buffer)
       (gojo-splash--insert-canvas cv (gojo-splash--run-pad run))
@@ -577,44 +647,130 @@ at least LINE-H pixels high, background BG."
                         #xf8f8f8))
             (cap (gojo-splash--caption tt (gojo-splash--run-name run))))
         (gojo-splash--caption-line run (car cap) (cdr cap) 1.6 (gojo-splash--run-cap-h run) bg)
-        (gojo-splash--status-line run tt bg))
+        (setf (gojo-splash--run-status-bg run) bg))
       (goto-char (point-min)))
-    (set-window-start (frame-root-window (gojo-splash--run-child run)) (point-min) t)))
+    (setf (gojo-splash--run-drawn run) tt
+          (gojo-splash--run-drawn-at run) (float-time))
+    (set-window-start (gojo-splash--run-art run) 1 t)
+    (gojo-splash--render-status run clock)))
 
-(defun gojo-splash--story-time (run)
-  "Seconds into the 5-second story, scaled to `gojo-splash-duration'."
-  (* 5.0 (/ (- (float-time) (gojo-splash--run-start run))
-            (max 0.1 gojo-splash-duration))))
+(defun gojo-splash--render-status (run clock)
+  "Draw the status line at CLOCK."
+  (let ((inhibit-read-only t))
+    (with-current-buffer (gojo-splash--run-status run)
+      (erase-buffer)
+      (gojo-splash--status-line run clock (gojo-splash--run-status-bg run))
+      (goto-char (point-min)))
+    (set-window-start (gojo-splash--run-status-win run) 1 t)))
+
+(defun gojo-splash--rate ()
+  "Story seconds per real second."
+  (/ 5.0 (max 0.1 gojo-splash-duration)))
+
+(defun gojo-splash--clock (run &optional now)
+  "Story seconds since RUN started, held or not."
+  (* (gojo-splash--rate) (- (or now (float-time)) (gojo-splash--run-start run))))
+
+(defun gojo-splash--story-time (run &optional now)
+  "Seconds into the 5-second story, scaled to `gojo-splash-duration'.
+A held story waits at `gojo-splash-hold-at'."
+  (let ((resume (gojo-splash--run-resume run)))
+    (if resume
+        (+ (cdr resume) (* (gojo-splash--rate) (- (or now (float-time)) (car resume))))
+      gojo-splash-hold-at)))
+
+(defun gojo-splash--release-run (run)
+  "Let RUN's story go on from where it is."
+  (unless (gojo-splash--run-resume run)
+    (let ((now (float-time)))
+      (setf (gojo-splash--run-resume run)
+            (cons now (gojo-splash--story-time run now))))))
+
+(defvar gojo-splash--ticking nil
+  "Non-nil while a frame is drawn: no frame starts inside another.")
+
+(defconst gojo-splash--held-art-interval 0.2
+  "While the story is held, the stars twinkle at most this often (seconds).")
+
+(defun gojo-splash--art-due-p (run tt now)
+  "Non-nil if RUN's art must be drawn again at story time TT.
+While the story is held, the art only twinkles: not at all during startup,
+whose loading each drawing would slow down, and a few times a second
+after it.  The spinner turns every frame either way."
+  (or (not (eql tt (gojo-splash--run-drawn run)))
+      (and after-init-time
+           (>= (- now (or (gojo-splash--run-drawn-at run) 0))
+               gojo-splash--held-art-interval))))
 
 (defun gojo-splash--tick (run)
-  (condition-case err
-      (let ((tt (gojo-splash--story-time run)))
-        (if (or (>= tt 5.0)
-                (not (frame-live-p (gojo-splash--run-child run)))
-                (not (frame-live-p (gojo-splash--run-parent run))))
-            (gojo-splash--finish run)
-          (gojo-splash--fit run)
-          (gojo-splash--render run tt)))
-    (error (message "gojo-splash: %s" (error-message-string err))
-           (gojo-splash--finish run))))
+  "Draw RUN's next frame, or end it."
+  (unless gojo-splash--ticking
+    (let ((gojo-splash--ticking t))
+      (condition-case err
+          (progn
+            (when (and (null (gojo-splash--run-resume run))
+                       (> (- (float-time) (gojo-splash--run-start run)) gojo-splash-hold-max))
+              (gojo-splash--release-run run))
+            (let* ((now (float-time))
+                   (tt (gojo-splash--story-time run now)))
+              (if (or (>= tt 5.0)
+                      (not (frame-live-p (gojo-splash--run-child run)))
+                      (not (frame-live-p (gojo-splash--run-parent run))))
+                  (gojo-splash--finish run)
+                (if (or (gojo-splash--fit run)
+                        (gojo-splash--art-due-p run tt now))
+                    (gojo-splash--render run tt (gojo-splash--clock run now))
+                  (gojo-splash--render-status run (gojo-splash--clock run now)))
+                (setf (gojo-splash--run-last run) now))))
+        (error (message "gojo-splash: %s" (error-message-string err))
+               (gojo-splash--finish run))))))
+
+(defun gojo-splash--tick-on-load (&rest _)
+  "While files load (all of startup), timers can't run: draw a frame now
+and then from here, and put it on screen."
+  (when (and gojo-splash--runs (not gojo-splash--ticking))
+    (let ((now (float-time))
+          (drawn nil))
+      (dolist (run (copy-sequence gojo-splash--runs))
+        (when (>= (- now (or (gojo-splash--run-last run) 0))
+                  (/ 1.0 (max 1 gojo-splash-load-fps)))
+          (gojo-splash--tick run)
+          (setq drawn t)))
+      (when drawn (redisplay)))))
+
+(defun gojo-splash--make-way ()
+  "Something asks a question in the minibuffer: the cover would hide it."
+  (gojo-splash-stop))
+
+(defun gojo-splash--hooks ()
+  "Hook in while cutscenes run, out when none is left."
+  (if gojo-splash--runs
+      (progn (add-hook 'after-load-functions #'gojo-splash--tick-on-load)
+             (add-hook 'minibuffer-setup-hook #'gojo-splash--make-way))
+    (remove-hook 'after-load-functions #'gojo-splash--tick-on-load)
+    (remove-hook 'minibuffer-setup-hook #'gojo-splash--make-way)))
 
 (defun gojo-splash--finish (run)
   "Take the cover away and call the run's ON-DONE."
   (when (timerp (gojo-splash--run-timer run))
     (cancel-timer (gojo-splash--run-timer run)))
   (setq gojo-splash--runs (delq run gojo-splash--runs))
+  (gojo-splash--hooks)
   (when (frame-live-p (gojo-splash--run-child run))
     (delete-frame (gojo-splash--run-child run) t))
-  (when (buffer-live-p (gojo-splash--run-buffer run))
-    (kill-buffer (gojo-splash--run-buffer run)))
+  (dolist (buffer (list (gojo-splash--run-buffer run) (gojo-splash--run-status run)))
+    (when (buffer-live-p buffer)
+      (kill-buffer buffer)))
   (when (gojo-splash--run-on-done run)
     (condition-case err
         (funcall (gojo-splash--run-on-done run))
       (error (message "gojo-splash: %s" (error-message-string err))))))
 
-(defun gojo-splash--make-cover (parent buffer)
-  "A borderless child frame over PARENT showing BUFFER, not yet visible."
-  (let ((child (with-selected-frame parent
+(defun gojo-splash--make-cover (run)
+  "A borderless child frame over RUN's parent, not yet visible: the art's
+window, and under it the status line's."
+  (let* ((parent (gojo-splash--run-parent run))
+         (child (with-selected-frame parent
                  (make-frame
                   `((parent-frame . ,parent)
                     (minibuffer . ,(minibuffer-window parent))
@@ -633,12 +789,19 @@ at least LINE-H pixels high, background BG."
                     (vertical-scroll-bars . nil) (horizontal-scroll-bars . nil)
                     (menu-bar-lines . 0) (tool-bar-lines . 0) (tab-bar-lines . 0)
                     (line-spacing . 0) (cursor-type . nil)
-                    (background-color . ,(gojo-splash--hex gojo-splash--bg)))))))
-    (let ((win (frame-root-window child)))
-      (set-window-buffer win buffer)
-      (set-window-dedicated-p win t)
-      (set-window-fringes win 0 0)
-      (set-window-margins win 0 0))
+                    (right-divider-width . 0) (bottom-divider-width . 0)
+                    (background-color . ,(gojo-splash--hex gojo-splash--bg))))))
+         (art (frame-root-window child))
+         (status (split-window art nil 'below)))
+    (setf (gojo-splash--run-child run) child
+          (gojo-splash--run-art run) art
+          (gojo-splash--run-status-win run) status)
+    (dolist (wb (list (cons art (gojo-splash--run-buffer run))
+                      (cons status (gojo-splash--run-status run))))
+      (set-window-buffer (car wb) (cdr wb))
+      (set-window-dedicated-p (car wb) t)
+      (set-window-fringes (car wb) 0 0)
+      (set-window-margins (car wb) 0 0))
     child))
 
 (defconst gojo-splash--hot
@@ -656,40 +819,45 @@ compiling them takes ~35 ms, once."
     (unless (compiled-function-p (symbol-function f))
       (byte-compile f))))
 
+(defun gojo-splash--pet-name ()
+  "The pet's name, read from its save file if the pet isn't loaded yet."
+  (or (and cursed-gotchi--state (cursed-gotchi--get :name))
+      (plist-get (cursed-gotchi--read-state-file) :name)
+      cursed-gotchi-default-name))
+
 ;;;###autoload
-(defun gojo-splash-start (&optional frame on-done)
+(defun gojo-splash-start (&optional frame on-done hold)
   "Cover FRAME (default: the selected one) with the Hollow Purple cutscene.
-Call ON-DONE, with no arguments, once the cover is gone.  Returns non-nil
-if it started; on a text terminal, or if FRAME is already covered, it
-doesn't, and ON-DONE is called right away."
+Call ON-DONE, with no arguments, once the cover is gone.  With HOLD, wait
+on the opening shot until `gojo-splash-release' (or `gojo-splash-hold-max'
+seconds).  Returns non-nil if it started; on a text terminal, or if FRAME
+is already covered, it doesn't, and ON-DONE is called right away."
   (let ((frame (or frame (selected-frame))))
     (if (or (not (frame-live-p frame))
             (not (display-graphic-p frame))
             (cl-find frame gojo-splash--runs :key #'gojo-splash--run-parent))
         (progn (when on-done (funcall on-done)) nil)
       (let* ((buffer (generate-new-buffer " *hollow-purple*"))
+             (status (generate-new-buffer " *hollow-purple-status*"))
              (run (make-gojo-splash--run
-                   :parent frame :buffer buffer :on-done on-done
+                   :parent frame :buffer buffer :status status :on-done on-done
                    :widths (make-hash-table :test #'equal)
-                   :name (or (and cursed-gotchi--state (cursed-gotchi--get :name))
-                             cursed-gotchi-default-name))))
+                   :name (gojo-splash--pet-name))))
         (condition-case err
             (progn
               (gojo-splash--compile-hot)
-              (with-current-buffer buffer (gojo-splash-mode))
-              (setf (gojo-splash--run-child run) (gojo-splash--make-cover frame buffer))
-              ;; A smaller font in the cover, so art pixels are about
-              ;; `gojo-splash-pixel-size' wide.
-              (let ((scale (min 1.0 (max 0.3 (/ gojo-splash-pixel-size
-                                                (* 2.0 (frame-char-width (gojo-splash--run-child run))))))))
-                (setf (gojo-splash--run-scale run) scale)
-                (with-current-buffer buffer
-                  (face-remap-add-relative 'default :height scale)))
+              (dolist (b (list buffer status))
+                (with-current-buffer b (gojo-splash-mode)))
+              (gojo-splash--make-cover run)
               (setf (gojo-splash--run-start run) (float-time))
+              (unless hold
+                (setf (gojo-splash--run-resume run) (cons (gojo-splash--run-start run) 0.0)))
               (gojo-splash--fit run)
               (gojo-splash--render run 0)
+              (setf (gojo-splash--run-last run) (float-time))
               (make-frame-visible (gojo-splash--run-child run))
               (push run gojo-splash--runs)
+              (gojo-splash--hooks)
               (setf (gojo-splash--run-timer run)
                     (run-with-timer (/ 1.0 gojo-splash-fps) (/ 1.0 gojo-splash-fps)
                                     #'gojo-splash--tick run))
@@ -698,6 +866,16 @@ doesn't, and ON-DONE is called right away."
            (message "gojo-splash: couldn't start: %s" (error-message-string err))
            (gojo-splash--finish run)
            nil))))))
+
+(defun gojo-splash-covering-p (frame)
+  "Non-nil if a cutscene covers FRAME."
+  (and (cl-find frame gojo-splash--runs :key #'gojo-splash--run-parent) t))
+
+(defun gojo-splash-release (&optional frame)
+  "Let the held cutscene covering FRAME (default: every one) play on."
+  (dolist (run gojo-splash--runs)
+    (when (or (null frame) (eq frame (gojo-splash--run-parent run)))
+      (gojo-splash--release-run run))))
 
 (defun gojo-splash-stop (&optional frame)
   "End the cutscene covering FRAME (default: every one) now."

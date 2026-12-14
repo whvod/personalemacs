@@ -109,6 +109,8 @@ Finish things like ~- [ ]~, keep predicting what I'll write next.
 A small popup asks whether to split a list like this one into separate
 issues (one heading = one issue). Needs ~gh auth login~.
 
+** Step 5: emacs boot up
+*** TODO home buffer is still visible after space q r, i want that hidden with the gojo animation
 ** Ideas
 *** TODO Git aliases launch a full git view in a new Emacs
 A nice, fully featured git setup that clearly shows what's going on.

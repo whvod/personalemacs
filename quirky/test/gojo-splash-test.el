@@ -87,6 +87,56 @@
     (should done)
     (should-not gojo-splash--runs)))
 
+;; Story times are compared to within this.
+(defun gojo-splash-test--near (a b) (< (abs (- a b)) 1e-6))
+
+(ert-deftest gojo-splash-hold-and-release ()
+  "Held, the story waits at the opening shot while the clock runs on;
+released, it goes on from there."
+  (let* ((gojo-splash-duration 5.0)
+         (gojo-splash-hold-at 0.85)
+         (run (make-gojo-splash--run :start 100.0)))
+    (should (gojo-splash-test--near (gojo-splash--story-time run 100.1) 0.85))
+    (should (gojo-splash-test--near (gojo-splash--story-time run 130.0) 0.85))
+    (should (gojo-splash-test--near (gojo-splash--clock run 130.0) 30.0))
+    (cl-letf (((symbol-function 'float-time) (lambda (&rest _) 130.0)))
+      (gojo-splash--release-run run))
+    (should (gojo-splash-test--near (gojo-splash--story-time run 131.0) 1.85))
+    ;; Releasing again changes nothing.
+    (cl-letf (((symbol-function 'float-time) (lambda (&rest _) 140.0)))
+      (gojo-splash--release-run run))
+    (should (gojo-splash-test--near (gojo-splash--story-time run 131.0) 1.85)))
+  ;; Not held: from the start.
+  (let* ((gojo-splash-duration 5.0)
+         (run (make-gojo-splash--run :start 100.0 :resume (cons 100.0 0.0))))
+    (should (gojo-splash-test--near (gojo-splash--story-time run 100.3) 0.3)))
+  ;; Twice as long a cutscene runs at half speed.
+  (let* ((gojo-splash-duration 10.0)
+         (run (make-gojo-splash--run :start 0.0 :resume (cons 0.0 0.0))))
+    (should (gojo-splash-test--near (gojo-splash--story-time run 4.0) 2.0))))
+
+(ert-deftest gojo-splash-release-picks-the-frame ()
+  (let* ((a (make-gojo-splash--run :parent 'a :start 0.0))
+         (b (make-gojo-splash--run :parent 'b :start 0.0))
+         (gojo-splash--runs (list a b)))
+    (should (gojo-splash-covering-p 'a))
+    (should-not (gojo-splash-covering-p 'c))
+    (gojo-splash-release 'a)
+    (should (gojo-splash--run-resume a))
+    (should-not (gojo-splash--run-resume b))
+    (gojo-splash-release)
+    (should (gojo-splash--run-resume b))))
+
+(ert-deftest gojo-splash-held-art-is-drawn-sparingly ()
+  "Held, the art is drawn again only to twinkle, and never during startup."
+  (let ((run (make-gojo-splash--run :drawn 0.85 :drawn-at 100.0)))
+    (should (gojo-splash--art-due-p run 0.5 100.01))     ; the story moved
+    (let ((after-init-time nil))
+      (should-not (gojo-splash--art-due-p run 0.85 105.0)))
+    (let ((after-init-time '(0 0 0 0)))
+      (should-not (gojo-splash--art-due-p run 0.85 100.1))
+      (should (gojo-splash--art-due-p run 0.85 100.3)))))
+
 (ert-deftest gojo-splash-hot-functions-compile ()
   (gojo-splash--compile-hot)
   (dolist (f gojo-splash--hot)

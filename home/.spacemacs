@@ -614,6 +614,56 @@ If you are unsure, try setting them in `dotspacemacs/user-config' first."
   ;; ~/.spacemacs is a symlink to ~/git/personalemacs/home/.spacemacs; open it without the
   ;; "follow link?" prompt every time (SPC f e d).
   (setq vc-follow-symlinks t)
+
+  (defun my/quirky-directory ()
+    "This repo's quirky/ folder (next to home/, where this file lives), or nil.
+Resolved through the symlink, so whatever branch is checked out in
+~/git/personalemacs is what runs."
+    (let ((dir (expand-file-name
+                "../quirky" (file-name-directory
+                             (file-truename dotspacemacs-filepath)))))
+      (unless (file-directory-p dir)
+        (setq dir (expand-file-name "~/git/personalemacs/quirky")))
+      (and (file-directory-p dir) dir)))
+
+  ;; ---- Hollow Purple from the very first moment ---------------------------
+  ;; The window appears before Spacemacs has loaded, and would show the home
+  ;; screen while it does. Instead the cutscene (quirky/gojo-splash.el)
+  ;; covers it from here on, held on its opening shot -- Gojo under the
+  ;; stars, "Opening your workspace…" -- until the layout is built (see
+  ;; "Every new window gets the layout"); then the attack plays and the
+  ;; blast clears onto the workspace. Not when Emacs opens files, not for a
+  ;; daemon (its windows come from emacsclient), and only at startup, not
+  ;; when SPC f e R runs this function again. SPC q r starts a new Emacs, so
+  ;; it is covered too.
+  (defun my/startup-files-p ()
+    "Non-nil if Emacs was started with files to open."
+    (let ((args (cdr command-line-args))
+          found)
+      (while (and args (not found))
+        (let ((arg (pop args)))
+          (cond ((member arg '("-l" "--load" "-f" "--funcall" "--eval" "--execute"
+                               "-L" "--directory" "--restart-emacs-desktop"))
+                 (pop args))            ; that option's value, not a file
+                ((string-match-p "\\`[-+]" arg))
+                (t (setq found t)))))
+      found))
+  (defun my/startup-cover-check ()
+    "Startup is over. If the config broke before the layout code was set up,
+take the cover away so what went wrong shows."
+    (unless (fboundp 'my/startup-layout)
+      (gojo-splash-stop)))
+  (when (and (display-graphic-p) (not (daemonp)) (not after-init-time)
+             (not (my/startup-files-p)))
+    (let ((dir (my/quirky-directory)))
+      (when dir
+        (add-to-list 'load-path dir)
+        (when (require 'gojo-splash nil t)
+          ;; Full size at once, rather than jumping to it under the cover
+          ;; once the layout is built.
+          (set-frame-parameter nil 'fullscreen 'maximized)
+          (when (gojo-splash-start (selected-frame) nil 'hold)
+            (add-hook 'window-setup-hook #'my/startup-cover-check))))))
   )
 
 (defun dotspacemacs/user-config ()
@@ -711,15 +761,9 @@ before packages are loaded."
       "pa" #'preview-auto-mode))
 
   ;; ---- quirkyFeatures ---------------------------------------------------
-  ;; Toys from this repo's quirky/ folder (next to home/, where this file
-  ;; lives). The path is resolved through the symlink, so whatever branch
-  ;; is checked out in ~/git/personalemacs is what runs.
-  (let ((quirky (expand-file-name
-                 "../quirky" (file-name-directory
-                           (file-truename dotspacemacs-filepath)))))
-    (unless (file-directory-p quirky)
-      (setq quirky (expand-file-name "~/git/personalemacs/quirky")))
-    (when (file-directory-p quirky)
+  ;; Toys from this repo's quirky/ folder (`my/quirky-directory').
+  (let ((quirky (my/quirky-directory)))
+    (when quirky
       (add-to-list 'load-path quirky)
       ;; Cursed-spirit pet: saves feed it, arrow keys hurt it, hjkl it loves.
       (when (require 'cursed-gotchi nil t)
@@ -1525,9 +1569,10 @@ Side windows, such as the explorer, don't count and stay where they are."
   ;; ---- Every new window gets the layout, behind a cutscene ---------------
   ;; Each new Emacs window with nothing to open (the GUI at startup, and
   ;; every `emacsclient -c', the second one included) gets the layout.
-  ;; While it is built, a 5 s cutscene covers the window: the pet, as Gojo,
-  ;; fires Hollow Purple (quirky/gojo-splash.el). It hides the home screen
-  ;; and the windows jumping into place; when it ends, the layout is ready.
+  ;; A cutscene covers the window from the moment it appears: the pet, as
+  ;; Gojo, waits under the stars while the layout is built, then fires
+  ;; Hollow Purple (quirky/gojo-splash.el), and the blast clears onto the
+  ;; finished layout. The GUI's cover starts in `dotspacemacs/user-init'.
   ;; Windows opened on a file (`emacsclient -c FILE') are left alone.
   (defun my/layout-frame-p (frame)
     "Non-nil if FRAME should get the layout: a graphical window not laid
@@ -1541,27 +1586,35 @@ out yet, with one window showing the home screen (or *scratch*)."
                  (list (bound-and-true-p spacemacs-buffer-name) "*scratch*"))))
 
   (defun my/layout-frame (frame)
-    "Cover FRAME with the cutscene and build the layout underneath."
-    (when (my/layout-frame-p frame)
+    "Cover FRAME with the cutscene, held until the layout is built underneath.
+A FRAME that gets no layout loses its cover, if it has one."
+    (if (not (my/layout-frame-p frame))
+        (when (fboundp 'gojo-splash-stop)
+          (gojo-splash-stop frame))
       (set-frame-parameter frame 'my/laid-out t)
       (set-frame-parameter frame 'fullscreen 'maximized)
+      ;; The GUI's window is covered already (since `dotspacemacs/user-init').
       (when (fboundp 'gojo-splash-start)
-        (gojo-splash-start frame))
+        (gojo-splash-start frame nil 'hold))
       ;; A moment later, so the cutscene is on screen before the build
       ;; holds up redrawing for a second.
       (run-with-timer 0.3 nil #'my/layout-frame-build frame)))
 
   (defun my/layout-frame-build (frame)
-    "Build the layout in FRAME. The first window after a quit with
-SPC q q opens in ~ (`my/fresh-pick'), the others in the project."
+    "Build the layout in FRAME, then let the cutscene play on to reveal it.
+The first window after a quit with SPC q q opens in ~ (`my/fresh-pick'),
+the others in the project."
     (when (frame-live-p frame)
-      (let ((fresh (my/take-fresh-start-note)))
-        (with-selected-frame frame
-          (select-window (frame-root-window frame))
-          (condition-case err
-              (my/ide-layout (if fresh (my/fresh-pick) (my/startup-pick-now)))
-            (error (message "The layout didn't open: %s"
-                            (error-message-string err))))))))
+      (unwind-protect
+          (let ((fresh (my/take-fresh-start-note)))
+            (with-selected-frame frame
+              (select-window (frame-root-window frame))
+              (condition-case err
+                  (my/ide-layout (if fresh (my/fresh-pick) (my/startup-pick-now)))
+                (error (message "The layout didn't open: %s"
+                                (error-message-string err))))))
+        (when (fboundp 'gojo-splash-release)
+          (gojo-splash-release frame)))))
 
   (defun my/startup-layout ()
     "Lay out the window Emacs started with (not for a daemon: its windows
