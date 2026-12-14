@@ -894,15 +894,20 @@ before packages are loaded."
                         (cdr my/mouse-selection))))
            (preview (my/clipboard-preview))
            (items (delq nil
-                        (list (if text (cons "Copy" 'copy) "Copy (nothing selected)")
-                              (if preview (cons (format "Paste  \"%s\"" preview) 'paste)
-                                "Paste (clipboard empty)"))))
+                        (append
+                         (list (if text (cons "Copy" 'copy) "Copy (nothing selected)")
+                               (if preview (cons (format "Paste  \"%s\"" preview) 'paste)
+                                 "Paste (clipboard empty)"))
+                         ;; Show / hide Claude and the explorer (ide-mode).
+                         (and (fboundp 'my/ide-pane-items)
+                              (cons "--" (my/ide-pane-items))))))
            (choice (x-popup-menu event (list "Terminal" (cons "" items)))))
       (pcase choice
         ('copy (unless (equal text (car kill-ring)) (kill-new text))
                (if (evil-visual-state-p) (evil-exit-visual-state) (deactivate-mark))
                (message "Copied %d characters" (length text)))
-        ('paste (my/eat-paste)))
+        ('paste (my/eat-paste))
+        ((pred commandp) (call-interactively choice)))
       (setq my/mouse-selection nil)))
 
   ;; Dragging in Claude's terminal selects, like in ansi-term.
@@ -1647,6 +1652,7 @@ Side windows, such as the explorer, don't count and stay where they are."
         ;; A Spacemacs layout (perspective) of its own: in the shared one, the
         ;; new window would come up as a copy of the window you're in.
         (my/ide-forget-layout (format "IDE: %s" (my/ide-name root)))
+        (my/ide-lsp-folder root)
         (setq frame (let ((persp-init-new-frame-behaviour-override
                            (format "IDE: %s" (my/ide-name root))))
                       (make-frame `((name . ,(format "IDE: %s" (my/ide-name root)))
@@ -1671,6 +1677,16 @@ Side windows, such as the explorer, don't count and stay where they are."
                              (treemacs-get-local-window))))
           (with-selected-window win
             (treemacs--set-width treemacs-width))))))
+
+  (defun my/ide-lsp-folder (root)
+    "Tell the language servers (clangd...) that ROOT is a project, so its
+first file doesn't stop the IDE with \"not part of any project\"."
+    (when (require 'lsp-mode nil t)
+      (let ((dir (directory-file-name (expand-file-name root)))
+            (session (lsp-session)))
+        (unless (or (member dir (lsp-session-folders session))
+                    (member dir (lsp-session-folders-blocklist session)))
+          (lsp-workspace-folders-add dir)))))
 
   (defun my/ide-forget-layout (name)
     "Forget the windows Spacemacs layout NAME remembers from a closed IDE
@@ -1715,6 +1731,7 @@ pane starts hidden, so opening the window asks nothing."
               (treemacs-add-and-display-current-project-exclusively)
             (error (message "The explorer didn't open: %s"
                             (error-message-string err))))))
+      (my/ide-tab-show 'ai)             ; the AI pane starts hidden
       (select-window editor-win)
       (message "IDE: %s   (SPC a i a: AI pane)" (abbreviate-file-name root))))
 
@@ -1730,8 +1747,9 @@ pane starts hidden, so opening the window asks nothing."
                      name)))))
 
   (defun my/ide-ai-window ()
-    "The AI pane in this window, if it's showing."
-    (cl-find-if (lambda (w) (eq (window-parameter w 'my/role) 'ide-ai))
+    "The AI pane in this window, if it's showing: the IDE's, or Claude's
+window in the startup layout."
+    (cl-find-if (lambda (w) (memq (window-parameter w 'my/role) '(ide-ai claude)))
                 (window-list nil 'nomini)))
 
   (defun my/ide-ai-ask ()
@@ -1745,12 +1763,51 @@ pane starts hidden, so opening the window asks nothing."
     "Show or hide the AI pane: Claude, unless SPC a i s picked another AI."
     (interactive)
     (if-let ((win (my/ide-ai-window)))
-        (progn
-          ;; Hiding it from inside: land in the editor, not a random window.
-          (when (eq win (selected-window))
-            (select-window (or (my/ide-role-window 'editor) (window-main-window))))
-          (delete-window win))          ; the AI keeps running, out of sight
+        (my/ide-pane-hide win)          ; the AI keeps running, out of sight
       (my/ide-ai-show (or (frame-parameter nil 'my/ide-ai) "claude"))))
+
+  (defun my/ide-ai-width (wide)
+    "The AI pane's width in columns: 38% of the window, 60% if WIDE."
+    (round (* (if wide 0.6 0.38) (window-total-width (frame-root-window)))))
+
+  (defun my/ide-ai-side-window ()
+    "A new, empty AI pane down the whole right side of the window, as a side
+window: a 3-way merge (Ediff) rearranges the other windows, not this one."
+    (display-buffer-in-side-window
+     (get-buffer-create " *AI pane*")
+     `((side . right) (slot . 0)
+       (window-width . ,(my/ide-ai-width nil))
+       (window-parameters . ((no-delete-other-windows . t))))))
+
+  (defun my/ide-ai-wider ()
+    "Make the AI pane wide (60% of the window), or back to its usual 38%.
+Opens it first if it's hidden."
+    (interactive)
+    (let ((win (or (my/ide-ai-window)
+                   (progn (my/ide-ai-toggle) (my/ide-ai-window)))))
+      (when win
+        (let* ((narrow (my/ide-ai-width nil))
+               (wide (my/ide-ai-width t))
+               (now (window-total-width win))
+               (want (if (< now (/ (+ narrow wide) 2)) wide narrow)))
+          (condition-case nil
+              (window-resize win (- want now) t)
+            (error (message "No room to make %s %s" (my/ide-ai-name)
+                            (if (= want wide) "wider" "narrower"))))))))
+
+  (defun my/ide-pane-hide (win)
+    "Close the pane WIN. From inside it, land in the editor (in a merge, on
+its control panel, where its keys work), not a random window. The AI pane
+and the explorer leave a tab on their edge (`my/ide-tab-show')."
+    (let ((pane (cond ((memq (window-parameter win 'my/role) '(ide-ai claude)) 'ai)
+                      ((eq win (my/ide-explorer-window)) 'explorer))))
+      (when (eq win (selected-window))
+        (select-window (or (my/merge-control-window)
+                           (my/ide-role-window 'editor)
+                           (get-mru-window nil nil t)
+                           (window-main-window))))
+      (delete-window win)
+      (when pane (my/ide-tab-show pane))))
 
   (defun my/ide-role-window (role)
     "The window in this frame with `my/role' ROLE (editor, terminal...), or nil."
@@ -1767,11 +1824,16 @@ pane starts hidden, so opening the window asks nothing."
     (let* ((root (my/ide-root))
            (_ (my/ide-ai-check server root)) ; a hint, before any pane opens
            (win (my/ide-ai-window))
-           (new (not win)))
+           (new (not win))
+           (had-tab nil))
       (when new
-        (let ((main (window-main-window)))
-          (setq win (split-window main (- (round (* 0.38 (window-total-width main))))
-                                  'right)))
+        (when (my/ide-tab-window 'ai)
+          (setq had-tab t)
+          (my/ide-tab-hide 'ai))        ; the pane goes where its tab was
+        (setq win (if (my/merge-control-window)
+                      (my/ide-ai-side-window)
+                    (let ((main (window-main-window)))
+                      (split-window main (- (my/ide-ai-width nil)) 'right))))
         (set-window-parameter win 'my/role 'ide-ai))
       (condition-case err
           (progn
@@ -1784,7 +1846,9 @@ pane starts hidden, so opening the window asks nothing."
             (set-window-dedicated-p win 'my/ide)
             (set-frame-parameter nil 'my/ide-ai server)
             (select-window win))
-        (error (when (and new (window-live-p win)) (delete-window win))
+        (error (when (and new (window-live-p win))
+                 (delete-window win)
+                 (when had-tab (my/ide-tab-show 'ai)))
                (signal (car err) (cdr err))))))
 
   (defun my/ide-ai-check (server root)
@@ -1862,6 +1926,322 @@ Nothing from the project is added to it unless you add it."
     (evil-define-key 'insert eat-mode-map (kbd "C-M-b") #'my/ide-ai-toggle))
   (with-eval-after-load 'term
     (evil-define-key 'insert term-raw-map (kbd "C-M-b") #'my/ide-ai-toggle))
+
+  ;; ---- ide-mode: the mouse on the panes (both layouts) ------------------------
+  ;; As in VS Code:
+  ;;   - One click on a file in the explorer opens it in the editor; one click
+  ;;     on a folder opens or closes it.
+  ;;   - Drag the edge of the AI pane (Claude) or of the explorer until the
+  ;;     pane is nearly shut, let go, and it snaps shut. Claude keeps running.
+  ;;   - A hidden pane leaves a thin tab on its edge (› Files on the left,
+  ;;     ‹ Claude on the right): click it, or drag its edge back out, and the
+  ;;     pane comes back.
+  ;;   - Right-click shows / hides either pane: in any window, on any mode line
+  ;;     (the bar under a window) or on the line between two windows. Hidden
+  ;;     panes come back the same way, or with C-M-b (AI) / SPC a i e (explorer).
+  ;;   - SPC a i l (L in a merge's control panel, or right-click) puts the
+  ;;     panes back as they started: see `my/ide-reset-layout'.
+  (defconst my/ide-snap-columns 16
+    "A pane dragged narrower than this many columns snaps shut. Emacs stops
+a drag at `window-min-width' (10), so this has to be above that.")
+
+  (defun my/ide-explorer-window ()
+    "The explorer (treemacs) in this window, if it's showing."
+    (and (fboundp 'treemacs-get-local-window) (treemacs-get-local-window)))
+
+  (defun my/ide-explorer-toggle ()
+    "Show or hide the file explorer on the left."
+    (interactive)
+    (if-let ((win (my/ide-explorer-window)))
+        (my/ide-pane-hide win)
+      (require 'treemacs)
+      (my/ide-tab-hide 'explorer)
+      ;; Spacemacs puts the explorer back at the width it last saw: not the
+      ;; sliver it was dragged down to before it snapped shut.
+      (set-frame-parameter nil 'spacemacs-treemacs-preserved-width treemacs-width)
+      (if (eq (treemacs-current-visibility) 'exists)
+          (treemacs-select-window)
+        (let ((default-directory (my/ide-root)))
+          (treemacs-add-and-display-current-project-exclusively)))
+      (my/ide-explorer-width (selected-frame))))
+
+  (defun my/ide-open-file (file)
+    "Open FILE in the editor pane (else the last window used for files)."
+    (let ((win (or (my/ide-role-window 'editor)
+                   (get-mru-window nil nil t)
+                   (get-largest-window nil nil t))))
+      (if (not win)
+          (find-file-other-window file)
+        (select-window win)
+        (find-file file))))
+
+  (defun my/explorer-click (event)
+    "One click in the explorer: a file opens in the editor, a folder opens
+or closes."
+    (interactive "e")
+    (let ((posn (event-start event)))
+      (select-window (posn-window posn))
+      (when (numberp (posn-point posn))
+        (goto-char (posn-point posn)))
+      (when-let ((btn (treemacs-current-button)))
+        (let ((path (treemacs-button-get btn :path)))
+          (if (and (stringp path) (file-regular-p path))
+              (my/ide-open-file path)
+            (treemacs-TAB-action))))))
+  (with-eval-after-load 'treemacs
+    (define-key treemacs-mode-map [mouse-1] #'my/explorer-click)
+    ;; The second click of a double click would close the folder again.
+    (define-key treemacs-mode-map [double-down-mouse-1] #'ignore)
+    (define-key treemacs-mode-map [double-mouse-1] #'ignore))
+
+  ;; Snapping: while an edge is dragged, `track-mouse' is `dragging'. Once it
+  ;; isn't (the button is up), a pane left narrower than the limit closes.
+  (defvar my/ide-snap-timer nil)
+
+  (defun my/ide-snap-watch (frame)
+    "A window changed size: if an edge is being dragged, wait for the drop."
+    (when (and (eq track-mouse 'dragging) (null my/ide-snap-timer))
+      (setq my/ide-snap-timer
+            (run-with-timer 0.1 0.1 #'my/ide-snap-check frame (float-time)))))
+  (add-hook 'window-size-change-functions #'my/ide-snap-watch)
+
+  (defun my/ide-snap-check (frame started)
+    "The drag is over (or a minute went by): snap shut what's too narrow."
+    (unless (and (eq track-mouse 'dragging) (< (- (float-time) started) 60))
+      (cancel-timer my/ide-snap-timer)
+      (setq my/ide-snap-timer nil)
+      (when (frame-live-p frame)
+        (with-selected-frame frame
+          (my/ide-snap)))))
+
+  (defun my/ide-snap ()
+    "Close the AI pane or the explorer if it is narrower than `my/ide-snap-columns';
+open one whose tab was dragged out past `my/ide-tab-open-columns'."
+    (let ((ai (my/ide-ai-window))
+          (explorer (my/ide-explorer-window)))
+      (when (and ai (< (window-total-width ai) my/ide-snap-columns))
+        (my/ide-pane-hide ai)
+        (message "AI pane hidden, still running: drag its tab back out, click it, or C-M-b"))
+      (when (and explorer (window-live-p explorer)
+                 (< (window-total-width explorer) my/ide-snap-columns))
+        (my/ide-pane-hide explorer)
+        (set-frame-parameter nil 'spacemacs-treemacs-preserved-width treemacs-width)
+        (message "Explorer hidden: drag its tab back out, click it, or SPC a i e"))
+      ;; A tab dragged out opens its pane, at its usual width.
+      (dolist (pane '(explorer ai))
+        (let ((tab (my/ide-tab-window pane)))
+          (when (and tab (>= (window-total-width tab) my/ide-tab-open-columns))
+            (my/ide-tab-open pane))))))
+
+  ;; Tabs: a hidden pane leaves a strip a few columns wide on its edge of the
+  ;; window, a side window like the explorer, so Ediff's merges keep it too.
+  (defconst my/ide-tab-columns 3 "How wide a hidden pane's tab is.")
+  (defconst my/ide-tab-open-columns 8
+    "A tab dragged out to this many columns opens its pane.")
+
+  (defface my/ide-tab '((t :background "#1d2027" :foreground "#8fa8c8" :weight bold :extend t))
+    "A hidden pane's tab.")
+
+  (defvar my/ide-tab-map
+    (let ((map (make-sparse-keymap)))
+      (define-key map [down-mouse-1] #'ignore)
+      (define-key map [mouse-1] #'my/ide-tab-click)
+      map)
+    "Keys on a hidden pane's tab: a click opens the pane.")
+
+  (defun my/ide-tab-buffer (pane)
+    "The buffer of PANE's tab (`explorer' or `ai'): its name down the strip."
+    (let ((buf (get-buffer-create (if (eq pane 'explorer) " *explorer tab*" " *AI tab*")))
+          (label (if (eq pane 'explorer) "Files" (my/ide-ai-name))))
+      (with-current-buffer buf
+        (when (bound-and-true-p evil-local-mode) (evil-local-mode -1)) ; clicks are ours
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert (if (eq pane 'explorer) " ›\n\n" " ‹\n\n"))
+          (dolist (c (string-to-list label)) (insert " " c "\n"))
+          (insert (make-string 200 ?\n))  ; the whole strip is coloured, and clickable
+          (add-text-properties (point-min) (point-max)
+                               `(face my/ide-tab keymap ,my/ide-tab-map
+                                      help-echo ,(format "Click, or drag this edge out: show %s"
+                                                         (if (eq pane 'explorer) "the explorer" label))
+                                      pointer hand)))
+        (setq-local mode-line-format nil
+                    header-line-format nil
+                    cursor-type nil
+                    truncate-lines t
+                    buffer-read-only t)
+        (goto-char (point-min))
+        (use-local-map my/ide-tab-map))
+      buf))
+
+  (defun my/ide-tab-window (pane)
+    "PANE's tab in this window, if it's showing."
+    (cl-find-if (lambda (w) (eq (window-parameter w 'my/ide-tab) pane))
+                (window-list nil 'nomini)))
+
+  (defun my/ide-tab-show (pane)
+    "Put PANE's tab on its edge: the explorer's on the left, the AI's on the right."
+    (unless (my/ide-tab-window pane)
+      (let* ((window-min-width 1)       ; narrower than any window may usually be
+             (win
+        (display-buffer-in-side-window
+         (my/ide-tab-buffer pane)
+         `((side . ,(if (eq pane 'explorer) 'left 'right)) (slot . 0)
+           (window-width . ,my/ide-tab-columns)
+           (dedicated . t)
+           (window-parameters . ((no-delete-other-windows . t)
+                                 (no-other-window . t)
+                                 (my/ide-tab . ,pane)))))))
+        ;; No fringes or scroll bar: the strip's few columns are for its text.
+        (when win
+          (set-window-fringes win 0 0)
+          (set-window-margins win 0 0)
+          (set-window-scroll-bars win 0 nil 0 nil))
+        win)))
+
+  (defun my/ide-tab-hide (pane)
+    "Take PANE's tab away (its pane is about to show)."
+    (when-let ((win (my/ide-tab-window pane)))
+      (delete-window win)))
+
+  (defun my/ide-tab-open (pane)
+    "Show PANE in place of its tab. In a merge the cursor stays in the
+control panel for the explorer; Claude gets it, to type in."
+    (my/ide-tab-hide pane)
+    (pcase pane
+      ('explorer (if (my/merge-control-window)
+                     (my/merge-explorer-toggle)
+                   (my/ide-explorer-toggle)))
+      ('ai (my/ide-ai-show (or (frame-parameter nil 'my/ide-ai) "claude")))))
+
+  (defun my/ide-tab-click (event)
+    "A click on a tab: show its pane."
+    (interactive "e")
+    (let ((win (posn-window (event-start event))))
+      (when (windowp win)
+        (with-selected-frame (window-frame win)
+          (my/ide-tab-open (window-parameter win 'my/ide-tab))))))
+
+  ;; Putting the panes back (SPC a i l): each kind of window has its own layout.
+  (defun my/ide-layout-kind ()
+    "Which layout `my/ide-reset-layout' would put back here: `merge', `ide' or nil."
+    (cond ((my/merge-control-window) 'merge)
+          ((frame-parameter nil 'my/ide) 'ide)))
+
+  (defun my/ide-reset-layout ()
+    "Put this window's panes back as they started:
+  in a 3-way merge  the explorer on the left, Claude down the right (38%),
+                    yours | theirs over the result | the ancestor, and the
+                    control panel at the bottom, with the cursor in it
+  in the IDE        the explorer, the editor (on the same file), its terminal
+                    underneath; the AI pane hidden, its tab on the right"
+    (interactive)
+    (pcase (my/ide-layout-kind)
+      ('merge (my/merge-reset-layout))
+      ('ide (my/ide-reset-ide-layout))
+      (_ (user-error "Only the IDE (SPC a i i) and its 3-way merges have a layout to put back"))))
+
+  (defun my/merge-reset-layout ()
+    "`my/ide-reset-layout' in a 3-way merge."
+    (let ((control (window-buffer (my/merge-control-window))))
+      (dolist (pane '(explorer ai)) (my/ide-tab-hide pane))
+      (when-let ((ai (my/ide-ai-window))) (delete-window ai)) ; back at its usual width below
+      (select-window (my/merge-control-window))
+      (with-current-buffer control
+        (setq ediff-window-config-saved "") ; so Ediff lays its panes out again
+        (ediff-recenter))
+      (my/merge-show-panes)))
+
+  (defun my/merge-show-panes ()
+    "In a merge: the explorer and Claude showing, the cursor in the control panel."
+    (unless (my/ide-explorer-window)
+      (my/ide-tab-open 'explorer))
+    (unless (my/ide-ai-window)
+      (condition-case err
+          (my/ide-tab-open 'ai)
+        (error (message "%s didn't open: %s" (my/ide-ai-name) (error-message-string err)))))
+    (when-let ((control (my/merge-control-window)))
+      (select-window control)))
+
+  (defun my/merge-start-layout ()
+    "A merge in the IDE window starts with the explorer and Claude showing.
+Runs in Ediff's control buffer when the merge starts."
+    (when (and ediff-merge-job (frame-parameter nil 'my/ide))
+      (my/merge-show-panes)))
+  (add-hook 'ediff-startup-hook #'my/merge-start-layout 50)
+
+  (defun my/ide-reset-ide-layout ()
+    "`my/ide-reset-layout' in the IDE: built again as `my/ide-build' did."
+    (let* ((root (frame-parameter nil 'my/ide))
+           (editor (or (my/ide-role-window 'editor) (get-mru-window nil nil t)))
+           (buf (and editor (window-buffer editor)))
+           (file (and buf (buffer-file-name buf))))
+      (select-window (or (cl-find-if (lambda (w) (not (window-parameter w 'window-side)))
+                                     (window-list nil 'nomini))
+                         (selected-window)))
+      ;; Everything goes, side windows too; the AI and terminal keep running.
+      (let ((ignore-window-parameters t))
+        (delete-other-windows))
+      (set-window-dedicated-p nil nil)
+      (dolist (p '(my/role no-delete-other-windows))
+        (set-window-parameter nil p nil))
+      (my/ide-build root file)
+      ;; A buffer that isn't a file (magit, help...) goes back in the editor too.
+      (when (and buf (not file) (buffer-live-p buf) (not (my/claude-buffer-p buf)))
+        (set-window-buffer (my/ide-role-window 'editor) buf))
+      (my/ide-explorer-width (selected-frame))))
+
+  ;; Right-click.
+  (defun my/ide-ai-name ()
+    "What the AI pane shows here, for menus."
+    (pcase (frame-parameter nil 'my/ide-ai)
+      ("copilot" "Copilot")
+      ("personalserver" "AI chat")
+      (_ "Claude")))
+
+  (defun my/ide-pane-items ()
+    "Menu items to show / hide the panes, as (LABEL . COMMAND)."
+    (let ((ai (my/ide-ai-window)))
+      (delq nil
+            (list (cons (format (if ai "Hide %s" "Show %s") (my/ide-ai-name))
+                        #'my/ide-ai-toggle)
+                  (and ai (cons (format "%s wider / narrower" (my/ide-ai-name))
+                                #'my/ide-ai-wider))
+                  (cons (if (my/ide-explorer-window) "Hide explorer" "Show explorer")
+                        #'my/ide-explorer-toggle)
+                  (and (my/ide-layout-kind)
+                       (cons "Reset layout" #'my/ide-reset-layout))))))
+
+  (defun my/ide-pane-menu (event)
+    "Right-click on a mode line or between windows: show / hide the panes,
+or close this window (what right-click on a mode line did before)."
+    (interactive "e")
+    (let* ((win (posn-window (event-start event)))
+           (choice (x-popup-menu
+                    event (list "Panes"
+                                (cons "" (append (my/ide-pane-items)
+                                                 (list "--" (cons "Close this window" 'close))))))))
+      (cond ((eq choice 'close)
+             (if (and (windowp win) (not (one-window-p t (window-frame win))))
+                 (delete-window win)
+               (message "It's the only window")))
+            ((commandp choice) (call-interactively choice)))))
+  (global-set-key [mode-line mouse-3] #'my/ide-pane-menu)
+  (global-set-key [vertical-line mouse-3] #'my/ide-pane-menu)
+  (global-set-key [right-divider mouse-3] #'my/ide-pane-menu)
+
+  (defun my/ide-context-menu (menu _click)
+    "Right-click in a buffer (`context-menu-mode'): the pane items at the end."
+    (define-key-after menu [my-ide-panes-sep] menu-bar-separator)
+    (dolist (item (my/ide-pane-items))
+      (define-key-after menu (vector (cdr item)) `(menu-item ,(car item) ,(cdr item))))
+    menu)
+  (add-hook 'context-menu-functions #'my/ide-context-menu 90)
+
+  (spacemacs/set-leader-keys
+    "aie" #'my/ide-explorer-toggle
+    "aiw" #'my/ide-ai-wider
+    "ail" #'my/ide-reset-layout)
 
   ;; ---- ide-mode: C, build / run / debug (SPC a i b, r, d) --------------------
   ;; What a project is decides how it builds:
@@ -2070,6 +2450,321 @@ FILE.ORIG backup gone once no conflict is left."
         (select-window win))))
   (with-eval-after-load 'magit-ediff
     (add-hook 'magit-ediff-quit-hook #'my/ide-merge-done t))
+
+  ;; Each pane of a 3-way merge says what it is, in a line along its top:
+  ;;   A       CURRENT, yours (outgoing): the branch you're on
+  ;;   B       INCOMING, theirs: the branch (or commit) coming in
+  ;;   BASE    the ancestor: where both sides started from
+  ;;   RESULT  what q saves: which file, what is merging into what, how many
+  ;;           conflicts are left, which difference you're on
+  ;; A, B and BASE also give the branch, the file, and who last changed the
+  ;; file on that side (its owner), when, in which commit. Hover over a label
+  ;; for all of it, with the e-mail and the date. Each side has a colour:
+  ;; A blue, B purple, BASE amber, RESULT teal. Any 3-way merge of a file
+  ;; git is merging gets them: SPC a i m, or e in magit.
+  (defvar-local my/merge-control nil
+    "In a pane of a 3-way merge: its Ediff control buffer.")
+  (defvar-local my/merge-conflicts nil
+    "In the merge result: (TICK . COUNT), conflict markers left at TICK.")
+
+  (defun my/git-lines (root &rest args)
+    "Output lines of git ARGS run in ROOT; nil when it fails."
+    (let ((default-directory (file-name-as-directory root)))
+      (apply #'process-lines-ignore-status "git" args)))
+
+  (defun my/merge-sides (root)
+    "What git is merging in ROOT, or nil. A plist:
+  :op                 merge, cherry-pick or revert
+  :ours :theirs       the two sides' commits
+  :base :base-short   the merge base, and its short hash
+  :ours-name :theirs-name  their branch names, else short hashes"
+    (let* ((gitdir (car (my/git-lines root "rev-parse" "--absolute-git-dir")))
+           (found (and gitdir
+                       (cl-find-if (lambda (x) (file-exists-p (expand-file-name (cdr x) gitdir)))
+                                   '(("merge" . "MERGE_HEAD")
+                                     ("cherry-pick" . "CHERRY_PICK_HEAD")
+                                     ("revert" . "REVERT_HEAD"))))))
+      (when found
+        (let* ((ours (car (my/git-lines root "rev-parse" "HEAD")))
+               (theirs (car (my/git-lines root "rev-parse" (cdr found))))
+               (base (car (my/git-lines root "merge-base" "HEAD" theirs)))
+               (msg (expand-file-name "MERGE_MSG" gitdir))
+               (msg-branch
+                (and (equal (car found) "merge") (file-readable-p msg)
+                     (with-temp-buffer
+                       (insert-file-contents msg)
+                       (and (looking-at "Merge \\(?:remote-tracking \\)?branch '\\([^']+\\)'")
+                            (match-string 1))))))
+          (list :op (car found) :ours ours :theirs theirs
+                :base base
+                :base-short (and base (car (my/git-lines root "rev-parse" "--short" base)))
+                :ours-name (or (car (my/git-lines root "symbolic-ref" "--short" "-q" "HEAD"))
+                               (car (my/git-lines root "rev-parse" "--short" "HEAD")))
+                :theirs-name (or msg-branch
+                                 (car (my/git-lines root "name-rev" "--name-only"
+                                                    "--no-undefined" theirs))
+                                 (car (my/git-lines root "rev-parse" "--short" theirs))))))))
+
+  (defun my/merge-file-commit (root rev file)
+    "The last commit in REV that changed FILE, as a list:
+(HASH AUTHOR EMAIL AGO DATE SUBJECT). Nil if there is none."
+    (when rev
+      (let ((line (car (my/git-lines root "log" "-1" "--date=format:%Y-%m-%d %H:%M"
+                                     "--format=%h%x1f%an%x1f%ae%x1f%ar%x1f%ad%x1f%s"
+                                     rev "--" file))))
+        (and line (split-string line "\x1f")))))
+
+  (defun my/ml-text (s)
+    "S, safe in a header line: % is a code there, so it's doubled."
+    (string-replace "%" "%%" (or s "")))
+
+  (defun my/merge-tag (tag face)
+    "TAG as a coloured block in FACE (`my/merge-yours'...)."
+    (propertize (format " %s " tag) 'face `(:inherit ,face :weight bold)))
+
+  (defun my/merge-pane-label (tag face what branch file commit)
+    "The label for a side's pane: TAG in FACE, WHAT it is, its BRANCH, the
+FILE, and COMMIT (from `my/merge-file-commit'): who changed FILE last, when."
+    (pcase-let ((`(,hash ,author ,email ,ago ,date ,subject) commit))
+      (propertize
+       (concat (my/merge-tag tag face)
+               (propertize (format " %s " what) 'face 'bold)
+               (my/ml-text (format "│ %s │ %s" branch file))
+               (and commit (my/ml-text (format " │ %s, %s │ %s %s" author ago hash subject))))
+       'help-echo
+       (concat what "\nbranch: " branch "\nfile: " file
+               (if commit
+                   (format "\nlast changed by %s <%s>\non %s (%s), commit %s:\n  %s"
+                           author email date ago hash subject)
+                 "\n(not in this side's history)")))))
+
+  (defun my/merge-progress ()
+    "In the merge result: conflicts left, and which difference Ediff is on."
+    (let ((left (if (eq (car my/merge-conflicts) (buffer-modified-tick))
+                    (cdr my/merge-conflicts)
+                  (let ((n (save-restriction
+                             (widen)
+                             (how-many "^<<<<<<< " (point-min) (point-max)))))
+                    (setq my/merge-conflicts (cons (buffer-modified-tick) n))
+                    n))))
+      (concat
+       (if (zerop left) " │ no conflicts left"
+         (format " │ %d conflict%s left" left (if (= left 1) "" "s")))
+       (when (buffer-live-p my/merge-control)
+         (with-current-buffer my/merge-control
+           (let ((i ediff-current-difference) (n ediff-number-of-differences))
+             (format " │ difference %s of %d"
+                     (if (and (numberp i) (<= 0 i) (< i n)) (1+ i) "-") n)))))))
+
+  (defun my/merge-set-label (buffer control format)
+    "Show FORMAT along the top of BUFFER, a pane of the merge in CONTROL."
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (setq my/merge-control control
+              header-line-format format))))
+
+  (defun my/merge-labels ()
+    "In a 3-way merge of a file git is merging: a label on each pane.
+Runs in Ediff's control buffer when the merge starts."
+    (when-let* ((_ ediff-merge-job)
+                (file (and (buffer-live-p ediff-buffer-C)
+                           (buffer-file-name ediff-buffer-C)))
+                (root (my/git-root (file-name-directory file)))
+                (sides (my/merge-sides root)))
+      (let* ((rel (file-relative-name file root))
+             (control (current-buffer))
+             (ours (plist-get sides :ours-name))
+             (theirs (plist-get sides :theirs-name))
+             (incoming (pcase (plist-get sides :op)
+                         ("cherry-pick" "INCOMING · the commit being cherry-picked")
+                         ("revert" "INCOMING · the commit being reverted")
+                         (_ "INCOMING · theirs"))))
+        (my/merge-set-label
+         ediff-buffer-A control
+         (my/merge-pane-label "A" 'my/merge-yours "CURRENT · yours (outgoing)" ours rel
+                              (my/merge-file-commit root (plist-get sides :ours) rel)))
+        (my/merge-set-label
+         ediff-buffer-B control
+         (my/merge-pane-label "B" 'my/merge-theirs incoming theirs rel
+                              (my/merge-file-commit root (plist-get sides :theirs) rel)))
+        (my/merge-set-label
+         ediff-ancestor-buffer control
+         (my/merge-pane-label "BASE" 'my/merge-base
+                              "ANCESTOR · where both started"
+                              (format "merge base %s" (or (plist-get sides :base-short) "none"))
+                              rel (my/merge-file-commit root (plist-get sides :base) rel)))
+        (with-current-buffer ediff-buffer-C
+          (font-lock-add-keywords nil my/merge-marker-keywords 'append)
+          (font-lock-flush))
+        (my/merge-set-label
+         ediff-buffer-C control
+         (list (propertize
+                (concat (my/merge-tag "RESULT" 'my/merge-result)
+                        (propertize (my/ml-text (format " %s " rel)) 'face 'bold)
+                        (my/ml-text (format "│ %s → %s │ q saves it" theirs ours)))
+                'help-echo (format "The merged file: q saves it to %s\n(and stages it once no conflict is left).\nMerging %s into %s."
+                                   file theirs ours))
+               '(:eval (my/merge-progress)))))))
+
+  (defun my/merge-labels-off ()
+    "When the merge ends: the labels go (the result is the file's buffer now)."
+    (dolist (buf (list ediff-buffer-A ediff-buffer-B ediff-buffer-C ediff-ancestor-buffer))
+      (when (and (buffer-live-p buf) (buffer-local-value 'my/merge-control buf))
+        (with-current-buffer buf
+          (when (eq buf ediff-buffer-C)
+            (font-lock-remove-keywords nil my/merge-marker-keywords)
+            (font-lock-flush))
+          (kill-local-variable 'header-line-format)
+          (kill-local-variable 'my/merge-control)
+          (kill-local-variable 'my/merge-conflicts)))))
+
+  (add-hook 'ediff-startup-hook #'my/merge-labels)
+  (add-hook 'ediff-cleanup-hook #'my/merge-labels-off)
+
+  ;; Magit (Dec 2026) hands Ediff its conflict-marker pattern quoted where it
+  ;; meant a backquote, so the pattern holds unevaluated (format ...) forms
+  ;; and Ediff can't write markers. A conflict then silently starts in the
+  ;; RESULT as your side only, and q saves and stages that: the incoming side
+  ;; is dropped without you choosing it. When the pattern is broken, use
+  ;; git's markers and put each conflict in the result with both sides.
+  (defun my/merge-pattern-ok-p (pattern)
+    "Non-nil if PATTERN is a valid `ediff-combination-pattern'."
+    (and (listp pattern) (>= (length pattern) 5) (cl-oddp (length pattern))
+         (cl-loop for (delim spec) on pattern by #'cddr
+                  always (and (stringp delim)
+                              (or (null spec) (memq spec '(A B Ancestor)))))))
+
+  (defun my/merge-fix-markers ()
+    "At the start of a merge: if the marker pattern is broken, put git's
+markers around each conflict in the result. Runs in Ediff's control buffer."
+    (when (and ediff-merge-job
+               (not (my/merge-pattern-ok-p ediff-combination-pattern)))
+      (let* ((file (and (buffer-live-p ediff-buffer-C) (buffer-file-name ediff-buffer-C)))
+             (root (and file (my/git-root (file-name-directory file))))
+             (sides (and root (my/merge-sides root))))
+        (setq-local ediff-combination-pattern
+                    (append (list "<<<<<<< HEAD" 'A)
+                            (and ediff-merge-with-ancestor-job
+                                 (list (format "||||||| %s" (or (plist-get sides :base-short) "base"))
+                                       'Ancestor))
+                            (list "=======" 'B
+                                  (format ">>>>>>> %s" (or (plist-get sides :theirs-name) "theirs")))))
+        (dotimes (n ediff-number-of-differences)
+          (when (equal (ediff-get-state-of-merge n) "combined")
+            (ediff-combine-diffs (1+ n) 'batch))))))
+  ;; Before the labels, so RESULT's count of conflicts sees the markers.
+  (add-hook 'ediff-startup-hook #'my/merge-fix-markers -50)
+
+;; ---- ide-mode: a merge's colours and panes ----------------------------------
+  ;; Ediff marks every difference you're not on in light gray, and the code's
+  ;; own colours (light blue numbers...) vanish on it. Made for a dark theme:
+  ;;   - a difference you're not on: a faint gray band, the code's colours kept
+  ;;   - the one you're on: a dark tint of its pane's colour, code colours kept
+  ;;   - inside it, the words that differ, the new stuff: white on green
+  ;;     (in BASE they are the old stuff: on dark red)
+  ;;   - in RESULT, git's conflict lines in their side's colour:
+  ;;     <<<<<<< yours (blue)   ||||||| base (amber)   >>>>>>> theirs (purple)
+  ;; In the control panel (the line at the bottom, where the merge's keys go):
+  ;;   c  show / hide Claude, down the whole right side; it stays put while
+  ;;      Ediff moves its panes. Drag its edge to resize, nearly shut to hide.
+  ;;   C  Claude wide (60%) / back to 38%
+  ;;   e  show / hide the explorer (the cursor stays in the control panel)
+  ;;   L  the panes back as the merge started (`my/ide-reset-layout')
+  ;; In the IDE window a merge starts with the explorer and Claude showing.
+  ;; C-M-b, SPC a i w / e, and right-click on any mode line do the same
+  ;; anywhere else.
+  (defface my/merge-yours '((t :background "#4a9eff" :foreground "black"))
+    "A merge's yours (A): its label, and its tint is `ediff-current-diff-A'.")
+  (defface my/merge-theirs '((t :background "#b892f5" :foreground "black"))
+    "A merge's theirs (B).")
+  (defface my/merge-base '((t :background "#e0b050" :foreground "black"))
+    "A merge's ancestor (BASE).")
+  (defface my/merge-result '((t :background "#4fc1b0" :foreground "black"))
+    "A merge's result.")
+  (defface my/merge-marker-yours '((t :foreground "#6cb6ff" :weight bold))
+    "<<<<<<< in the result.")
+  (defface my/merge-marker-base '((t :foreground "#e0b050" :weight bold))
+    "||||||| in the result.")
+  (defface my/merge-marker-split '((t :foreground "#b0b0b0" :weight bold))
+    "======= in the result.")
+  (defface my/merge-marker-theirs '((t :foreground "#c9a8ff" :weight bold))
+    ">>>>>>> in the result.")
+
+  (defconst my/merge-marker-keywords
+    '(("^<<<<<<<\\(?: .*\\)?$" 0 'my/merge-marker-yours t)
+      ("^|||||||\\(?: .*\\)?$" 0 'my/merge-marker-base t)
+      ("^=======$" 0 'my/merge-marker-split t)
+      ("^>>>>>>>\\(?: .*\\)?$" 0 'my/merge-marker-theirs t))
+    "Font-lock for git's conflict lines, in the merge's result.")
+
+  (defconst my/merge-tints
+    '(("A" . "#0f2a44") ("B" . "#2a1a40") ("C" . "#0d3330") ("Ancestor" . "#33290f"))
+    "Background of the difference you're on, in each pane: a dark shade of
+the pane's colour.")
+
+  (defun my/merge-faces ()
+    "Ediff's faces, readable on a dark theme. Only backgrounds, so the code
+keeps its colours, except the changed words: white on green (BASE: dark red)."
+    (dolist (tint my/merge-tints)
+      (let ((side (car tint)))
+        (set-face-attribute (intern (concat "ediff-current-diff-" side)) nil
+                            :background (cdr tint) :foreground 'unspecified
+                            :weight 'unspecified :inverse-video 'unspecified :extend t)
+        (set-face-attribute (intern (concat "ediff-even-diff-" side)) nil
+                            :background "#1b1e25" :foreground 'unspecified
+                            :weight 'unspecified :inverse-video 'unspecified :extend t)
+        (set-face-attribute (intern (concat "ediff-odd-diff-" side)) nil
+                            :background "#23272f" :foreground 'unspecified
+                            :weight 'unspecified :inverse-video 'unspecified :extend t)
+        (set-face-attribute (intern (concat "ediff-fine-diff-" side)) nil
+                            :background (if (equal side "Ancestor") "#6e2a2a" "#1f7a3a")
+                            :foreground (if (equal side "Ancestor") "#ffe8e8" "#f0fff0")
+                            :weight 'bold :inverse-video 'unspecified :extend nil))))
+  (with-eval-after-load 'ediff-init (my/merge-faces))
+  (add-hook 'spacemacs-post-theme-change-hook #'my/merge-faces)
+
+  (defun my/merge-control-window ()
+    "The control panel of a 3-way merge (Ediff) in this window, or nil."
+    (cl-find-if (lambda (w)
+                  (with-current-buffer (window-buffer w)
+                    (and (eq major-mode 'ediff-mode)
+                         (bound-and-true-p ediff-merge-job))))
+                (window-list nil 'nomini)))
+
+  (defun my/merge-clear-the-way ()
+    "Before Ediff lays out its panes (it starts with `delete-other-windows'):
+only side windows, the explorer and Claude on the right, may stay. A plain
+window marked to stay (claude-code-ide marks every window it shows Claude
+in) would be left in the middle of the merge, and Ediff can't start from
+a side window."
+    (dolist (w (window-list nil 'nomini))
+      (unless (window-parameter w 'window-side)
+        (set-window-parameter w 'no-delete-other-windows nil)))
+    (when (window-parameter (selected-window) 'window-side)
+      (when-let ((w (cl-find-if (lambda (w) (not (window-parameter w 'window-side)))
+                                (window-list nil 'nomini))))
+        (select-window w))))
+  (add-hook 'ediff-before-setup-windows-hook #'my/merge-clear-the-way)
+
+  (defun my/merge-explorer-toggle ()
+    "Show or hide the explorer, staying in the merge's control panel."
+    (interactive)
+    (save-selected-window (my/ide-explorer-toggle)))
+
+  (defun my/merge-keys ()
+    "The panes' keys in Ediff's control panel. Ediff makes its keymap anew
+for each session, then runs this."
+    (define-key ediff-mode-map "c" #'my/ide-ai-toggle)
+    (define-key ediff-mode-map "C" #'my/ide-ai-wider)
+    (define-key ediff-mode-map "e" #'my/merge-explorer-toggle)
+    (define-key ediff-mode-map "L" #'my/ide-reset-layout))
+  (add-hook 'ediff-keymap-setup-hook #'my/merge-keys)
+
+  (defun my/merge-brief-help ()
+    "Ediff's one line of help, with the panes' keys."
+    "? help  ·  c Claude  ·  C wider  ·  e explorer  ·  L layout")
+  (with-eval-after-load 'ediff-help
+    (setq-default ediff-brief-help-message-function #'my/merge-brief-help))
 
   (defun my/ide-merge-claude ()
     "Ask this project's Claude to resolve a conflicted file, and show it."
