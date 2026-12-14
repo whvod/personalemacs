@@ -136,7 +136,8 @@ must be among the states of that `evil-define-key'."
                   my/merge-reset-layout my/merge-show-panes my/merge-start-layout
                   my/ide-reset-ide-layout my/claude-classic-mode my/claude-scroll-bar
                   my/merge-button my/merge-choose my/merge-click my/merge-status
-                  my/merge-bar my/merge-buttons-refresh my/merge-nav))
+                  my/merge-bar my/merge-buttons-refresh my/merge-nav
+                  my/qutebrowser-edit-setup))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -1485,5 +1486,81 @@ runs; Undo only once something was chosen."
         (let ((bar (my/merge-bar (current-buffer) 1)))
           (should (string-match-p "you accepted incoming" bar))
           (should (string-match-p "↶ Undo" bar)))))))
+
+(ert-deftest st-qutebrowser-edit ()
+  "Text opened from qutebrowser gets the send-it-back line; other files don't."
+  (st-load 'defun 'my/qutebrowser-edit-setup)
+  (with-temp-buffer
+    (setq buffer-file-name "/tmp/qutebrowser-editor-abc123")
+    (my/qutebrowser-edit-setup)
+    (should (string-match-p ":wq" header-line-format)))
+  (with-temp-buffer
+    (setq buffer-file-name "/tmp/notes.txt")
+    (my/qutebrowser-edit-setup)
+    (should-not (local-variable-p 'header-line-format)))
+  (should (cl-find-if (lambda (f) (equal (cdr f) '('text-mode-hook #'my/qutebrowser-edit-setup)))
+                      (st-find 'add-hook))))
+
+(ert-deftest st-qutebrowser-key ()
+  "SPC a q starts qutebrowser on the address under the cursor, or bare."
+  (st-load 'defun 'my/qutebrowser)
+  (let (calls)
+    (cl-letf (((symbol-function 'executable-find) (lambda (_) "/usr/bin/qutebrowser"))
+              ((symbol-function 'call-process) (lambda (&rest args) (push args calls) 0)))
+      (with-temp-buffer
+        (insert "see https://example.com/page here")
+        (goto-char 10)
+        (my/qutebrowser)
+        (erase-buffer)
+        (insert "no link")
+        (my/qutebrowser)))
+    ;; Started detached (BUFFER 0), with the URL, then without one.
+    (should (equal (reverse calls)
+                   '(("qutebrowser" nil 0 nil "https://example.com/page")
+                     ("qutebrowser" nil 0 nil)))))
+  (should (cl-find-if (lambda (f) (equal (cdr f) '("aQ" #'my/qutebrowser)))
+                      (st-find 'spacemacs/set-leader-keys))))
+
+(ert-deftest st-browser-in-emacs ()
+  "SPC a q opens EAF's browser in this window: the address under the
+cursor, else it asks; without EAF or its Qt parts it says what's missing."
+  (st-load 'defvar 'my/eaf-python-ok)
+  (st-load 'defun 'my/eaf-python-ok-p)
+  (st-load 'defun 'my/browser)
+  (let ((real-require (symbol-function 'require))
+        opened asked msg loaded (installed t) (python t))
+    (cl-letf (((symbol-function 'locate-library) (lambda (_) (and installed "/x/eaf-browser.el")))
+              ((symbol-function 'require)
+               (lambda (feature &rest rest)
+                 (if (memq feature '(eaf eaf-browser))
+                     (push feature loaded)
+                   (apply real-require feature rest))))
+              ((symbol-function 'my/eaf-python-ok-p) (lambda () python))
+              ((symbol-function 'eaf-open-browser) (lambda (url) (setq opened url)))
+              ((symbol-function 'eaf-open-browser-with-history) (lambda () (interactive) (setq asked t)))
+              ((symbol-function 'message) (lambda (fmt &rest args) (setq msg (apply #'format fmt args)))))
+      (with-temp-buffer
+        (insert "see https://example.com/page here")
+        (goto-char 10)
+        (my/browser)
+        (should (equal opened "https://example.com/page"))
+        ;; eaf-browser.el needs eaf.el's functions but doesn't load it.
+        (should (equal (reverse loaded) '(eaf eaf-browser)))
+        (erase-buffer)
+        (insert "no link")
+        (my/browser)
+        (should asked)
+        (setq python nil)
+        (my/browser)
+        (should (string-match-p "sudo apt install python3-pyqt6.qtwebengine" msg))
+        (setq installed nil)
+        (my/browser)
+        (should (string-match-p "setup.py" msg)))))
+  (should (cl-find-if (lambda (f) (equal (cdr f) '("aq" #'my/browser)))
+                      (st-find 'spacemacs/set-leader-keys)))
+  ;; The page gets its keys: EAF buffers start in Emacs state.
+  (should (cl-find-if (lambda (f) (equal f '(evil-set-initial-state 'eaf-mode 'emacs)))
+                      (st-find 'with-eval-after-load)
+                      :key (lambda (f) (nth 2 f)))))
 
 ;;; test_spacemacs.el ends here

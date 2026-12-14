@@ -48,7 +48,7 @@ sudo apt install -y git curl wget zsh vim xclip ripgrep gh python3 python3-pip \
   perl unzip fontconfig emacs fonts-dejavu-core \
   build-essential autoconf automake pkg-config \
   libpoppler-glib-dev libpoppler-private-dev libpng-dev zlib1g-dev \
-  clangd gdb tesseract-ocr
+  clangd gdb tesseract-ocr qutebrowser
 ```
 
 - `emacs`: Mint 22's is 29.3, the version this config is tested on.
@@ -63,6 +63,9 @@ sudo apt install -y git curl wget zsh vim xclip ripgrep gh python3 python3-pip \
   type and go-to-definition; `SPC a i d` debugs in gdb.
 - `tesseract-ocr`: reads the text in pictures pasted to the AI pane
   (`SPC a i p`, `SPC a i o`).
+- `qutebrowser`: the web browser, driven with vim keys. Its settings are
+  `home/.config/qutebrowser/config.py` (the links step puts them in
+  place); keys in the [cheat sheet](cheatsheet.md#qutebrowser).
 
 ### 3. fonts: Space Mono
 
@@ -117,6 +120,7 @@ Every file in `home/` gets a symlink at the same place in `~`, so editing
 | `.vimrc` | `home/.vimrc` | Vundle plugins, Monokai, no swap files |
 | `.vim/sparkup-py3` | `home/.vim/sparkup-py3` | runs the sparkup plugin with python3 |
 | `.claude/keybindings.json` | `home/.claude/keybindings.json` | Claude Code: `j` / `k` in yes/no prompts |
+| `.config/qutebrowser/config.py` | `home/.config/qutebrowser/config.py` | qutebrowser: vim keys, text boxes edited in Emacs |
 
 By hand, for one file: `ln -s ~/git/personalemacs/home/.zshrc ~/.zshrc`
 (move the old one aside first).

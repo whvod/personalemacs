@@ -59,6 +59,12 @@ APT_PACKAGES = [
     "libpoppler-glib-dev", "libpoppler-private-dev", "libpng-dev", "zlib1g-dev",
     # ide-mode (SPC a i): C completion / errors, C debugging, OCR of pasted pictures
     "clangd", "gdb", "tesseract-ocr",
+    # the browser with vim keys (home/.config/qutebrowser/config.py)
+    "qutebrowser",
+    # EAF, the browser inside Emacs (SPC a q): its Qt (Chrome engine) and
+    # Python parts, and aria2 for its downloads
+    "python3-pyqt6", "python3-pyqt6.qtwebengine", "python3-epc", "python3-sexpdata",
+    "python3-tld", "python3-socks", "python3-lxml", "libxcb-cursor0", "wmctrl", "aria2",
 ]
 
 SPACE_MONO = ["Regular", "Bold", "Italic", "BoldItalic"]
@@ -67,6 +73,18 @@ OH_MY_ZSH_URL = "https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/
 CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash"
 SPACEMACS_URL = "https://github.com/syl20bnr/spacemacs"
 VUNDLE_URL = "https://github.com/VundleVim/Vundle.vim.git"
+# EAF and its browser app; home/.spacemacs loads them from EAF_DIR.
+EAF_URL = "https://github.com/emacs-eaf/emacs-application-framework.git"
+EAF_BROWSER_URL = "https://github.com/emacs-eaf/eaf-browser.git"
+EAF_DIR = HOME / ".emacs.d/site-lisp/emacs-application-framework"
+# The browser's JavaScript (dark mode, reader mode), which EAF gets with npm:
+# there's no node here, so the npm registry's tarballs, at the versions in
+# app/browser/package-lock.json, unpacked into app/browser/node_modules.
+EAF_BROWSER_NPM = {
+    "darkreader": "https://registry.npmjs.org/darkreader/-/darkreader-4.9.117.tgz",
+    "@mozilla/readability":
+        "https://registry.npmjs.org/@mozilla/readability/-/readability-0.6.0.tgz",
+}
 VIM_PLUGINS = ["Vundle.vim", "vim-fugitive", "ctrlp.vim", "sparkup", "vim-colorschemes"]
 TEXLAB_URL = "https://github.com/latex-lsp/texlab/releases/latest/download/texlab-x86_64-linux.tar.gz"
 # Fixed mirrors, tried in order: mirror.ctan.org redirects to a random one,
@@ -355,6 +373,36 @@ class Setup:
         self.run(["git", "clone", "--branch", "develop", SPACEMACS_URL, str(emacs_d)])
         self.say("first Emacs start downloads the packages (several minutes)")
 
+    def done_eaf(self):
+        browser = EAF_DIR / "app/browser"
+        return ((EAF_DIR / "eaf.el").exists() and (browser / "eaf-browser.el").exists()
+                and all((browser / "node_modules" / name / "package.json").exists()
+                        for name in EAF_BROWSER_NPM))
+
+    def do_eaf(self):
+        # EAF's own install-eaf.py would pip-install a second Qt; the apt
+        # packages above already have it.
+        if not (EAF_DIR / "eaf.el").exists():
+            self.run(["git", "clone", "--depth", "1", EAF_URL, str(EAF_DIR)])
+        browser = EAF_DIR / "app/browser"
+        if not (browser / "eaf-browser.el").exists():
+            self.run(["git", "clone", "--depth", "1", EAF_BROWSER_URL, str(browser)])
+        for name, url in EAF_BROWSER_NPM.items():
+            dest = browser / "node_modules" / name
+            if (dest / "package.json").exists():
+                continue
+            with tempfile.TemporaryDirectory() as tmp:
+                archive = Path(tmp) / "package.tgz"
+                self.download(url, archive)
+                if self.dry_run:
+                    self.say(f"would unpack {name} into {dest}")
+                    continue
+                # npm tarballs hold everything under package/.
+                with tarfile.open(archive) as tar:
+                    tar.extractall(tmp, filter="data")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(Path(tmp) / "package"), str(dest))
+
     def done_vim(self):
         bundle = HOME / ".vim/bundle"
         return all((bundle / p).is_dir() for p in VIM_PLUGINS)
@@ -548,7 +596,7 @@ class Setup:
         ("wsl", "windows", f"WSL2 with {WSL_DISTRO} (restart Windows afterwards)"),
         ("linux-setup", "windows", f"this repo's Linux setup, run inside {WSL_DISTRO}"),
         ("repo-path", "linux", "the repo is at ~/git/personalemacs (paths in the config expect it)"),
-        ("apt", "linux", "system packages: git, zsh, vim, emacs, xclip, gh, build tools..."),
+        ("apt", "linux", "system packages: git, zsh, vim, emacs, qutebrowser, EAF's Qt, xclip, gh, build tools..."),
         ("fonts", "linux", "Space Mono font in ~/.local/share/fonts"),
         ("oh-my-zsh", "linux", "oh-my-zsh in ~/.oh-my-zsh (theme nebirhos ships with it)"),
         ("shell", "linux", "zsh as your login shell"),
@@ -556,6 +604,7 @@ class Setup:
         ("links", "linux", "link home/* into ~ (.zshrc, .spacemacs, .vimrc, ...)"),
         ("git", "linux", "git aliases included from ~/.gitconfig; repo's pre-push tests on"),
         ("spacemacs", "linux", "Spacemacs (develop) cloned into ~/.emacs.d"),
+        ("eaf", "linux", "EAF's browser, for web pages inside Emacs (SPC a q)"),
         ("vim", "linux", "Vundle and the Vim plugins from ~/.vimrc"),
         ("claude", "linux", "Claude Code CLI (official installer)"),
         ("texlab", "linux", "texlab, the LaTeX language server, in ~/.local/bin"),

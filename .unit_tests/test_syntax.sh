@@ -15,7 +15,8 @@ else
   echo '  skip  zsh not installed: quirky/ai-commit.zsh'
 fi
 
-for f in quirky/git-ai-commit quirky/ai_backends.py setup/setup.py; do
+for f in quirky/git-ai-commit quirky/ai_backends.py setup/setup.py \
+         home/.config/qutebrowser/config.py; do
   check "python parses $f" python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$f"
 done
 

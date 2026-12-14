@@ -3213,6 +3213,100 @@ which does this itself, didn't run)."
     "acm" #'claude-code-ide-menu
     "acg" #'gptel)
 
+  ;; ---- qutebrowser (home/.config/qutebrowser/config.py) ------------------
+  ;; Web links opened from Emacs (an Org link, RET on a URL, & in eww) open
+  ;; in qutebrowser, the browser driven with vim keys, when it's installed.
+  (when (executable-find "qutebrowser")
+    (setq browse-url-browser-function #'browse-url-generic
+          browse-url-secondary-browser-function #'browse-url-generic
+          browse-url-generic-program "qutebrowser"))
+  ;; SPC a Q opens qutebrowser in its own window: on the web address under
+  ;; the cursor if there is one, else its start page (a new tab when it's
+  ;; already open). It runs on its own, so it stays open through SPC q r.
+  ;; (SPC a q is the browser inside Emacs, below.)
+  (defun my/qutebrowser ()
+    "Open qutebrowser, on the web address under the cursor if there is one."
+    (interactive)
+    (if (not (executable-find "qutebrowser"))
+        (message "qutebrowser isn't installed: sudo apt install qutebrowser")
+      (let ((url (thing-at-point 'url t)))
+        (apply #'call-process "qutebrowser" nil 0 nil (and url (list url)))
+        (message "qutebrowser: %s" (or url "start page")))))
+  (spacemacs/set-leader-keys "aQ" #'my/qutebrowser)
+
+  ;; ---- Web browser inside Emacs: EAF ------------------------------------
+  ;; SPC a q opens a web page in the window you're in, as an Emacs buffer
+  ;; (it's in SPC b b, closes with SPC b d / x). It's EAF's browser
+  ;; (github.com/emacs-eaf): Chrome's engine through Qt, so pages look and
+  ;; work as in Chrome. On the address under the cursor if there is one,
+  ;; else it asks: an address, words to search, or one from your history.
+  ;; EAF lives in ~/.emacs.d/site-lisp/emacs-application-framework (setup.py
+  ;; puts it there); its Qt parts come from apt (python3-pyqt6.qtwebengine...).
+  ;; In the page (keys go to the page; Spacemacs's leader is M-m there):
+  ;;   f / F    letters on every link: type them to follow it / in a new buffer
+  ;;   j k / d u  scroll a line / half a page;  H L  back / forward
+  ;;   o        open another address;  r reload;  x close
+  ;;   click or i in a text box to type; Esc leaves the box
+  (defconst my/eaf-dir
+    (expand-file-name "site-lisp/emacs-application-framework" user-emacs-directory))
+  (when (file-directory-p my/eaf-dir)
+    (add-to-list 'load-path my/eaf-dir)
+    (add-to-list 'load-path (expand-file-name "app/browser" my/eaf-dir))
+    (autoload 'eaf-open-browser "eaf-browser" nil t)
+    (autoload 'eaf-open-browser-with-history "eaf-browser" nil t))
+
+  (defvar my/eaf-python-ok nil "Non-nil once EAF's Python side was found to import.")
+
+  (defun my/eaf-python-ok-p ()
+    "Non-nil if python3 has the Qt and EAF modules EAF's browser needs."
+    (or my/eaf-python-ok
+        (setq my/eaf-python-ok
+              (zerop (call-process "python3" nil nil nil "-c"
+                                   "import PyQt6.QtWebEngineWidgets, epc, sexpdata, tld")))))
+
+  (defun my/browser ()
+    "Open a web page here, in this window (EAF's browser): the address under
+the cursor, else one you type (words search the web)."
+    (interactive)
+    (let ((url (thing-at-point 'url t)))
+      (cond
+       ((not (locate-library "eaf-browser"))
+        (message "EAF isn't installed: run setup/setup.py (step eaf)"))
+       ((not (my/eaf-python-ok-p))
+        (message "EAF needs: sudo apt install python3-pyqt6.qtwebengine python3-epc python3-sexpdata python3-tld python3-socks libxcb-cursor0 aria2"))
+       (t
+        ;; eaf-browser.el uses eaf.el's functions but doesn't load it:
+        ;; eaf first, or the autoload fails (void eaf-get-theme-...-color).
+        (require 'eaf)
+        (require 'eaf-browser)
+        (if url
+            (eaf-open-browser url)
+          (call-interactively #'eaf-open-browser-with-history))))))
+  (spacemacs/set-leader-keys "aq" #'my/browser)
+
+  ;; Evil would take the page's keys (f, j, k...) for itself: EAF buffers
+  ;; start in Emacs state, so the keys go to the page. (EAF's own
+  ;; eaf-evil.el instead switches evil off in every buffer.)
+  (with-eval-after-load 'eaf
+    (evil-set-initial-state 'eaf-mode 'emacs))
+  (with-eval-after-load 'eaf-browser
+    (setq eaf-browser-default-search-engine "google"
+          eaf-browser-dark-mode "follow")   ; dark pages with a dark Emacs theme
+    ;; Esc leaves a text box, so the keys above work again.
+    (eaf-bind-key clear_focus "<escape>" eaf-browser-keybinding))
+  ;; The other way: Ctrl-e in a text box on a page (also ,e for the URL and
+  ;; ,s for the page source) opens the text here, in its own window, as
+  ;; /tmp/qutebrowser-editor-XXXX. That window skips the layout and the
+  ;; cutscene (it opens a file). A line on top says how to send it back.
+  (add-to-list 'auto-mode-alist '("/qutebrowser-editor-[^/]*\\'" . text-mode))
+  (defun my/qutebrowser-edit-setup ()
+    "In text from qutebrowser: a line on top says how to send it back."
+    (when (and buffer-file-name
+               (string-match-p "/qutebrowser-editor-" buffer-file-name))
+      (setq-local header-line-format
+                  "  From qutebrowser:   :w  updates the page   :wq  sends it and closes   :q!  closes, unsent")))
+  (add-hook 'text-mode-hook #'my/qutebrowser-edit-setup)
+
   ;; ---- Claude chat window (gptel) ---------------------------------------
   ;; SPC a c g (or SPC $ g g) opens a chat buffer; type, then C-c RET to send.
   ;; Needs an Anthropic API key, read from $ANTHROPIC_API_KEY or ~/.authinfo:

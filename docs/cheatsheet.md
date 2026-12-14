@@ -106,6 +106,45 @@ small control window at the bottom:
 | `M-j` / `M-k` | move a heading with its body down / up |
 | `SPC a o a` / `SPC a o c` | agenda / capture a quick note |
 
+## qutebrowser (`home/.config/qutebrowser/config.py`)
+
+The browser, driven like vim. Two modes: **normal** (keys move around)
+and **insert** (typing into the page): click a text box or press `i` to
+type, `Esc` to stop.
+
+| key (normal mode) | does |
+|---|---|
+| `j` `k` / `h` `l` | scroll down, up / left, right |
+| `gg` / `G` | top / bottom of the page |
+| `C-d` / `C-u` | half a page down / up |
+| `f` / `F` | follow a link (type the letters shown on it) / into a new tab |
+| `H` / `L` | back / forward |
+| `o` / `O` | open a page or search / in a new tab (`o g words` searches Google, also `gh`, `w`, `yt`, `ti`) |
+| `J` / `K` | next / previous tab; `3T` goes to tab 3 |
+| `gJ` / `gK` | move the tab right / left |
+| `d` / `u` | close the tab / reopen it |
+| `r` | reload |
+| `/` then `n` `N` | search the page, next / previous match |
+| `yy` / `pp` | copy the URL / open the URL you copied |
+| `v` | select text with the keyboard, `y` copies it |
+| `:` | command line (`:help` for everything) |
+
+With Emacs:
+
+| key | does |
+|---|---|
+| `C-e` (typing in a box) | edit the text in Emacs. `:w` updates the page, `:wq` sends it and closes, `:q!` closes without sending |
+| `,e` | edit the URL in Emacs, then go there |
+| `,E` | open this page in Emacs's browser (eww) |
+| `,s` | the page's source, in Emacs |
+| `,r` | reload `config.py` after editing it |
+
+Links opened from Emacs (Org links, `&` in eww) open in qutebrowser.
+`SPC a Q` opens qutebrowser from anywhere in Emacs: on the web address
+under the cursor if there is one, otherwise its start page. `SPC a q`
+opens the page inside Emacs instead, in EAF's browser (`f` follows a
+link, `H` / `L` back / forward, `o` another address, `x` closes).
+
 ## zsh
 
 | key | does |
