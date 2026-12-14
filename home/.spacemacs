@@ -944,6 +944,42 @@ before packages are loaded."
     (add-hook 'window-scroll-functions #'my/eat-keep-screen-in-view nil t))
   (add-hook 'eat-mode-hook #'my/eat-setup-scroll)
 
+  ;; ---- Claude: a scroll bar and smooth scrolling ----------------------------
+  ;; Claude's full-screen mode keeps the chat inside Claude: its Emacs buffer
+  ;; only ever held one screen, with nothing to scroll. Claudes started from
+  ;; Emacs run in classic mode instead (CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN,
+  ;; which wins over a saved /tui fullscreen), so the whole chat is in the
+  ;; buffer:
+  ;;   - a scroll bar down the right of every window showing Claude: the
+  ;;     thumb is where you are in the chat; drag it, or click above / below
+  ;;   - wheel and touchpad scroll by pixels, not jumps of whole lines
+  ;;     (`pixel-scroll-precision-mode', everywhere in Emacs)
+  ;;   - C-s and copying reach the whole chat
+  ;; Scrolled up, a window stays put while Claude writes (eat only follows
+  ;; windows sitting at its cursor); typing takes it back to the bottom.
+  ;; Running Claudes keep their mode until started again (SPC q r resumes
+  ;; them in classic mode).
+  (defun my/claude-classic-mode (fn &rest args)
+    "Around claude-code-ide's start of a Claude: in classic mode."
+    (let ((process-environment (cons "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1"
+                                     process-environment)))
+      (apply fn args)))
+  (advice-add 'claude-code-ide--create-terminal-session :around #'my/claude-classic-mode)
+
+  (defun my/claude-scroll-bar ()
+    "In a Claude terminal: a scroll bar on the right of the windows it shows in."
+    (when (my/claude-buffer-p (current-buffer))
+      ;; Windows take these from their buffer when they show it.
+      (setq-local vertical-scroll-bar 'right
+                  scroll-bar-width 12)
+      (dolist (win (get-buffer-window-list nil nil t))
+        (set-window-scroll-bars win 12 'right))))
+  (add-hook 'eat-mode-hook #'my/claude-scroll-bar)
+
+  ;; The whole chat, not its last 128 KB, stays in the buffer.
+  (setq eat-term-scrollback-size (* 4 1024 1024))
+  (pixel-scroll-precision-mode 1)
+
   ;; Only explicit copies (y, C-S-c, right-click > Copy) reach the clipboard.
   ;; Programs in the terminal can't put text there themselves: Claude
   ;; copied whatever you clicked or dragged over (e.g. its "Crunched for

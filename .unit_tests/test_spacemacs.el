@@ -134,7 +134,7 @@ must be among the states of that `evil-define-key'."
                   my/ide-tab-buffer my/ide-tab-window my/ide-tab-show my/ide-tab-hide
                   my/ide-tab-open my/ide-tab-click my/ide-layout-kind my/ide-reset-layout
                   my/merge-reset-layout my/merge-show-panes my/merge-start-layout
-                  my/ide-reset-ide-layout))
+                  my/ide-reset-ide-layout my/claude-classic-mode my/claude-scroll-bar))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -196,7 +196,8 @@ must be among the states of that `evil-define-key'."
   (let ((hooks (mapcar (lambda (f) (cons (st-unquote (nth 1 f)) (st-unquote (nth 2 f))))
                        (st-find 'add-hook))))
     (should (member '(eat-mode-hook . my/eat-setup-scroll) hooks))
-    (should (member '(eat-mode-hook . my/eat-setup) hooks)))
+    (should (member '(eat-mode-hook . my/eat-setup) hooks))
+    (should (member '(eat-mode-hook . my/claude-scroll-bar) hooks)))
   ;; Claude's input box: no line wrapping in eat, monospace box-drawing font.
   (should (member '(setq-local truncate-lines t) (st-def 'defun 'my/eat-setup)))
   (should (cl-find-if (lambda (f) (equal (st-unquote (nth 2 f)) '(#x2500 . #x259F)))
@@ -1389,5 +1390,36 @@ changed words are light on green, and each side's tag is dark on bright."
       (should (eq (face-at "^===") 'my/merge-marker-split))
       (should (eq (face-at "^>>>") 'my/merge-marker-theirs))
       (should-not (face-at "^x = y")))))
+
+;;; Claude: scroll bar, classic mode
+
+(ert-deftest st-claude-scroll-bar-and-classic-mode ()
+  "Claude starts in classic mode (its chat in the buffer), its windows get a
+scroll bar, scrolling is by pixels, and the buffer keeps a long chat."
+  (dolist (f '(my/claude-classic-mode my/claude-scroll-bar my/claude-buffer-p))
+    (st-load 'defun f))
+  (should (equal (process-lines-ignore-status "sh" "-c" "echo $CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")
+                 '("")))
+  (should (equal (my/claude-classic-mode
+                  (lambda () (getenv "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")))
+                 "1"))
+  (should-not (getenv "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN")) ; only for Claude
+  (should (cl-find-if (lambda (f) (equal (cdr f) '('claude-code-ide--create-terminal-session
+                                                  :around #'my/claude-classic-mode)))
+                      (st-find 'advice-add)))
+  (should (member '(pixel-scroll-precision-mode 1) (st-find 'pixel-scroll-precision-mode)))
+  (let ((size (cl-find-if (lambda (f) (eq (nth 1 f) 'eat-term-scrollback-size)) (st-find 'setq))))
+    (should (>= (eval (nth 2 size) t) (* 1024 1024))))
+  (with-current-buffer (get-buffer-create "*claude-code[proj]*")
+    (unwind-protect
+        (progn (my/claude-scroll-bar)
+               (should (eq vertical-scroll-bar 'right))
+               (should (local-variable-p 'scroll-bar-width)))
+      (kill-buffer)))
+  (with-current-buffer (get-buffer-create "*ide-term[proj]*")  ; other terminals: no
+    (unwind-protect
+        (progn (my/claude-scroll-bar)
+               (should-not (local-variable-p 'vertical-scroll-bar)))
+      (kill-buffer))))
 
 ;;; test_spacemacs.el ends here
