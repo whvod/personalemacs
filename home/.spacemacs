@@ -2634,16 +2634,22 @@ Runs in Ediff's control buffer when the merge starts."
           (font-lock-flush))
         (my/merge-set-label
          ediff-buffer-C control
-         (list (propertize
-                (concat (my/merge-tag "RESULT" 'my/merge-result)
-                        (propertize (my/ml-text (format " %s " rel)) 'face 'bold)
+         (list (my/merge-tag "RESULT" 'my/merge-result)
+               (my/merge-nav control)   ; first, so a narrow pane still shows it
+               (propertize
+                (concat (propertize (my/ml-text (format " %s " rel)) 'face 'bold)
                         (my/ml-text (format "│ %s → %s │ q saves it" theirs ours)))
                 'help-echo (format "The merged file: q saves it to %s\n(and stages it once no conflict is left).\nMerging %s into %s."
                                    file theirs ours))
-               '(:eval (my/merge-progress)))))))
+               '(:eval (my/merge-progress))))
+        (add-hook 'post-command-hook #'my/merge-buttons-refresh nil t)
+        (my/merge-buttons-refresh))))
 
   (defun my/merge-labels-off ()
-    "When the merge ends: the labels go (the result is the file's buffer now)."
+    "When the merge ends: the labels and buttons go (the result is the file's
+buffer now)."
+    (mapc #'delete-overlay my/merge-buttons)
+    (setq my/merge-buttons nil)
     (dolist (buf (list ediff-buffer-A ediff-buffer-B ediff-buffer-C ediff-ancestor-buffer))
       (when (and (buffer-live-p buf) (buffer-local-value 'my/merge-control buf))
         (with-current-buffer buf
@@ -2801,6 +2807,138 @@ for each session, then runs this."
     "? help  ·  c Claude  ·  C wider  ·  e explorer  ·  L layout")
   (with-eval-after-load 'ediff-help
     (setq-default ediff-brief-help-message-function #'my/merge-brief-help))
+
+  ;; ---- ide-mode: a merge with the mouse ---------------------------------------
+  ;; In RESULT a bar above each difference, as in VS Code, says which one it
+  ;; is (▶ on the one you're on) and where it stands, with buttons:
+  ;;   ✔ Accept incoming   their version (B) goes in
+  ;;   ✘ Deny              yours (A) goes in instead
+  ;;   ⧉ Both              yours, then theirs
+  ;;   ↶ Undo              back to how the merge started there
+  ;; Clicking another choice replaces the last one without asking; Undo
+  ;; always goes back to the start. RESULT's top line has ◀ prev and next ▶.
+  (defvar-local my/merge-buttons nil
+    "In a merge's control buffer: the button bars in RESULT (overlays).")
+  (defvar-local my/merge-choices nil
+    "In a merge's control buffer: (N . CHOICE) for each difference a button
+chose for: `yours', `incoming' or `both'.")
+
+  (defface my/merge-bar '((t :background "#16191f" :foreground "#a9b4c6"))
+    "The bar above each difference in a merge's result.")
+
+  (defun my/merge-button (label face help command &optional header)
+    "LABEL as a button in FACE that runs COMMAND (takes the click) on a click.
+HEADER non-nil: the button is in a header line."
+    (let ((map (make-sparse-keymap)))
+      (define-key map (if header [header-line down-mouse-1] [down-mouse-1]) #'ignore)
+      (define-key map (if header [header-line mouse-1] [mouse-1]) command)
+      (propertize (format " %s " label)
+                  'face face 'mouse-face 'highlight 'help-echo help
+                  'keymap map 'pointer 'hand)))
+
+  (defun my/merge-saved-p (n)
+    "Non-nil if Ediff saved RESULT's own text of difference N (0-based)."
+    (assoc (ediff-get-buffer 'C) (cdr (assoc n ediff-killed-diffs-alist))))
+
+  (defun my/merge-choose (n choice)
+    "In a merge's control buffer: settle difference N (0-based) with CHOICE,
+`yours', `incoming', `both', or `undo' (the merge's own text back)."
+    (ediff-jump-to-difference (1+ n))
+    (let ((ediff-verbose-p nil))
+      ;; RESULT's own text first: Ediff saves it once per difference, and a
+      ;; second copy would ask before writing over it.
+      (when (my/merge-saved-p n)
+        (ediff-pop-diff n 'C))
+      (setq my/merge-choices (assq-delete-all n my/merge-choices))
+      (unless (eq choice 'undo)
+        (pcase choice
+          ('yours (ediff-copy-diff n 'A 'C))
+          ('incoming (ediff-copy-diff n 'B 'C))
+          ('both (ediff-copy-diff n nil 'C nil
+                                  (concat (ediff-get-region-contents n 'A (current-buffer))
+                                          (ediff-get-region-contents n 'B (current-buffer))))))
+        (push (cons n choice) my/merge-choices)))
+    (ediff-recenter)
+    (my/merge-buttons-refresh))
+
+  (defun my/merge-click (control fn)
+    "A click on a merge's button: FN runs in CONTROL, the control buffer, with
+its window selected (so its keys work next)."
+    (when (buffer-live-p control)
+      (let ((win (get-buffer-window control)))
+        (when win (select-window win))
+        (with-current-buffer control
+          (funcall fn)))))
+
+  (defun my/merge-status (n)
+    "Where difference N (0-based) stands, in a few words."
+    (pcase (alist-get n my/merge-choices)
+      ('yours "you denied incoming: yours is in")
+      ('incoming "you accepted incoming")
+      ('both "you kept both")
+      (_ (pcase (ediff-get-state-of-merge n)
+           ("combined" "conflict: both sides changed this")
+           ((or "default-A" "prefer-A") "only yours changed this: yours is in")
+           ((or "default-B" "prefer-B") "only incoming changed this: incoming is in")
+           (state (or state ""))))))
+
+  (defun my/merge-bar (control n)
+    "The two lines above difference N (0-based) in RESULT: where it stands,
+then its buttons. Short, so they fit a narrow pane."
+    (cl-flet ((act (choice)
+                (lambda (_event)
+                  (interactive "e")
+                  (my/merge-click control (lambda () (my/merge-choose n choice))))))
+      (concat
+       (propertize (format " %s %d/%d · %s "
+                           (if (eql n ediff-current-difference) "▶" " ")
+                           (1+ n) ediff-number-of-differences (my/merge-status n))
+                   'face 'my/merge-bar)
+       "\n"
+       (my/merge-button "✔ Accept incoming" 'my/merge-theirs
+                        "Accept incoming: their version (B) goes in here" (act 'incoming))
+       " "
+       (my/merge-button "✘ Deny" 'my/merge-yours
+                        "Deny incoming: yours (A) goes in here instead" (act 'yours))
+       " "
+       (my/merge-button "⧉ Both" 'my/merge-result
+                        "Keep both: yours, then theirs" (act 'both))
+       (when (alist-get n my/merge-choices)
+         (concat " " (my/merge-button "↶ Undo" 'my/merge-base
+                                      "Back to how the merge started here" (act 'undo))))
+       "\n")))
+
+  (defun my/merge-buttons-refresh ()
+    "In a merge's control buffer: a bar of buttons above each difference in
+RESULT. Runs after each command there, and after each button."
+    (mapc #'delete-overlay my/merge-buttons)
+    (setq my/merge-buttons nil)
+    (when (and ediff-merge-job (buffer-live-p ediff-buffer-C))
+      (let ((control (current-buffer)))
+        (dotimes (n ediff-number-of-differences)
+          (let* ((beg (ediff-get-diff-posn 'C 'beg n))
+                 (ov (with-current-buffer ediff-buffer-C (make-overlay beg beg))))
+            (overlay-put ov 'before-string (my/merge-bar control n))
+            (push ov my/merge-buttons))))))
+
+  (defun my/merge-nav (control)
+    "◀ prev and next ▶, for RESULT's top line."
+    (concat
+     " "
+     (my/merge-button "◀ prev" 'my/merge-bar "Previous difference"
+                      (lambda (_event) (interactive "e")
+                        (my/merge-click control (lambda ()
+                                                  (ediff-previous-difference)
+                                                  (my/merge-buttons-refresh))))
+                      'header)
+     " "
+     (my/merge-button "next ▶" 'my/merge-bar "Next difference"
+                      (lambda (_event) (interactive "e")
+                        (my/merge-click control (lambda ()
+                                                  (ediff-next-difference)
+                                                  (my/merge-buttons-refresh))))
+                      'header)
+     " │"))
 
   (defun my/ide-merge-claude ()
     "Ask this project's Claude to resolve a conflicted file, and show it."

@@ -134,7 +134,9 @@ must be among the states of that `evil-define-key'."
                   my/ide-tab-buffer my/ide-tab-window my/ide-tab-show my/ide-tab-hide
                   my/ide-tab-open my/ide-tab-click my/ide-layout-kind my/ide-reset-layout
                   my/merge-reset-layout my/merge-show-panes my/merge-start-layout
-                  my/ide-reset-ide-layout my/claude-classic-mode my/claude-scroll-bar))
+                  my/ide-reset-ide-layout my/claude-classic-mode my/claude-scroll-bar
+                  my/merge-button my/merge-choose my/merge-click my/merge-status
+                  my/merge-bar my/merge-buttons-refresh my/merge-nav))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -1421,5 +1423,67 @@ scroll bar, scrolling is by pixels, and the buffer keeps a long chat."
         (progn (my/claude-scroll-bar)
                (should-not (local-variable-p 'vertical-scroll-bar)))
       (kill-buffer))))
+
+;;; ide-mode: a merge with the mouse
+
+(defvar ediff-current-difference)
+(defvar ediff-number-of-differences)
+
+(ert-deftest st-merge-buttons-choose ()
+  "Accept incoming copies B in, Deny copies A, Both puts A then B; a second
+choice first puts the merge's own text back (no question), Undo only that."
+  (st-load 'defvar-local 'my/merge-choices)
+  (st-load 'defun 'my/merge-choose)
+  (let (calls saved)
+    (cl-letf (((symbol-function 'ediff-jump-to-difference) #'ignore)
+              ((symbol-function 'ediff-recenter) #'ignore)
+              ((symbol-function 'my/merge-buttons-refresh) #'ignore)
+              ((symbol-function 'my/merge-saved-p) (lambda (_n) saved))
+              ((symbol-function 'ediff-pop-diff)
+               (lambda (n buf) (push (list 'pop n buf) calls) (setq saved nil)))
+              ((symbol-function 'ediff-copy-diff)
+               (lambda (n from to &optional _batch text)
+                 (push (list 'copy n from to text) calls) (setq saved t)))
+              ((symbol-function 'ediff-get-region-contents)
+               (lambda (_n buf _ctl) (if (eq buf 'A) "yours\n" "theirs\n"))))
+      (with-temp-buffer
+        (my/merge-choose 0 'incoming)
+        (should (equal (pop calls) '(copy 0 B C nil)))
+        (should (eq (alist-get 0 my/merge-choices) 'incoming))
+        (my/merge-choose 0 'yours)                 ; changed my mind
+        (should (equal (reverse calls) '((pop 0 C) (copy 0 A C nil))))
+        (setq calls nil)
+        (my/merge-choose 0 'both)
+        (should (equal (reverse calls) '((pop 0 C) (copy 0 nil C "yours\ntheirs\n"))))
+        (setq calls nil)
+        (my/merge-choose 0 'undo)
+        (should (equal calls '((pop 0 C))))
+        (should-not my/merge-choices)))))
+
+(ert-deftest st-merge-bar-buttons ()
+  "The bar: which difference and where it stands, then buttons that a click
+runs; Undo only once something was chosen."
+  (st-load 'defvar-local 'my/merge-choices)
+  (st-load 'defface 'my/merge-bar)
+  (dolist (f '(my/merge-bar my/merge-button my/merge-status))
+    (st-load 'defun f))
+  (let ((ediff-current-difference 0)
+        (ediff-number-of-differences 2)
+        clicked)
+    (cl-letf (((symbol-function 'ediff-get-state-of-merge) (lambda (_n) "combined"))
+              ((symbol-function 'my/merge-click) (lambda (_ctl fn) (setq clicked fn))))
+      (with-temp-buffer
+        (let ((bar (my/merge-bar (current-buffer) 0)))
+          (should (string-match-p "▶ 1/2 · conflict" bar))
+          (should (string-match-p "✔ Accept incoming.*✘ Deny.*⧉ Both" bar))
+          (should-not (string-match-p "Undo" bar))
+          (let ((cmd (lookup-key (get-text-property (string-match "Accept" bar) 'keymap bar)
+                                 [mouse-1])))
+            (funcall cmd nil)
+            (should (functionp clicked))))
+        (setq my/merge-choices '((1 . incoming)))
+        (let ((bar (my/merge-bar (current-buffer) 1)))
+          (should (string-match-p "you accepted incoming" bar))
+          (should (string-match-p "↶ Undo" bar)))))))
 
 ;;; test_spacemacs.el ends here
