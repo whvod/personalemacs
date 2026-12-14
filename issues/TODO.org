@@ -5,7 +5,7 @@
 # Keys (Spacemacs org layer, normal state):
 #   TAB / S-TAB  fold this heading / the whole file
 #   t            cycle TODO -> CHECK -> DONE   (C-c C-t anywhere)
-#   M-RET        new heading or list item in the same style
+#   M-RET        new heading or list item below this one, in the same style
 #   C-c C-c      tick the checkbox on this line; refresh a [/] count
 #   M-j / M-k    move a heading (with its body) down / up
 # CHECK = a fix is in and needs trying out.
@@ -117,22 +117,42 @@ A nice, fully featured git setup that clearly shows what's going on.
 Maybe a new alias: a supercharged git status / summary.
 
 *** TODO 3-way merge + Claude
-*** TODO ( think its at the start of the linethere was an existing issue about integrating a chat widow that can take in copy/paste of images do ocr
-***  i would propose we call it like ide-mode or something and it should bascially work just like vs code while being in emacs
-*** emacs should have the full context of the project we are working on. claude should be able to be
-*** toggled open and closed like copilot in vs code. this feature should also ask the user if they want to use claude/copilot/or  ther 
-***  personal ai server. this should be its own window so as not to distrube the intial emacs setup
-*** alt enter is putting a new line above the current line instead of below it for the todos but not for new lines of continued text
-***  this will require some planning but basically i want a project explorer easily findable and clickable
-*** a terminal, for c dev tehre should be aebugger, hopefully ccs debugger. a terminal, and the full emacs features availablei if 
-***  i decide to change things, i would expect it to know if we are working on c, python, bash 
-*** or lisp and adjust accordingly
-*** TODO can emacs integrate ccs 12.8.1, debugger into the above ide mode
+*** CHECK Alt-Enter puts the new TODO above the current line, not below
+Was: with the cursor at the start of a heading (where j / k leave it),
+Org's M-RET added the new heading above it.
+Fix: in normal state M-RET always adds below: a heading after this one's
+notes and sub-headings, a list item after this item (a ~[ ]~ box carries
+over), then you're typing. To test: cursor at the start of a TODO, Alt-Enter.
 
+*** CHECK ide-mode: a VS Code-like window, AI pane toggle + server picker
+Want: a separate Emacs window (so the startup layout isn't disturbed) that
+works like VS Code: project explorer, editor, terminal, an AI pane toggled
+like Copilot that asks claude / copilot / personal AI server, full project
+context, and it knows whether we're in C, Python, Bash or Lisp.
+Done (first part): ~SPC a i i~ opens the project's IDE window (explorer,
+editor, its own terminal); ~SPC a i a~ shows / hides the AI pane, asking the
+first time; ~SPC a i s~ switches AI. To test: ~SPC a i i~ from a file in a
+repo, then ~SPC a i a~ three times (asks, hides, comes back without asking).
+Still to do, in order:
+**** TODO Language-aware: C, Python, Bash, Lisp
+LSP per language (lsp layer is on): c-c++ layer + clangd, pyright,
+bash-language-server; compile / run / test keys per language. None of the
+servers are installed yet.
+**** TODO Debugger for native C
+gdb is installed: dap-mode (or ~M-x gdb~ with many windows) inside the IDE
+window.
+**** TODO Chat window that takes pasted images (OCR)
+Paste a screenshot into the AI chat; OCR it with tesseract (not installed)
+and / or send it as an image to servers that take images.
+**** TODO CCS 12.8.1 debugger (C2000) in ide-mode
+C2000 has no gdb, so no dap / gdb route. Research: drive CCS's Debug Server
+Scripting (~dss.sh~) from Emacs (load, run, halt, breakpoints, read
+variables), and CCS's headless build
+(~eclipse -noSplash -application com.ti.ccstudio.apps.projectBuild~) for
+compile errors in Emacs.
 
-
-
-..* TODO make a linux backup of this thinkpad
+** Later
+*** TODO Make a Linux backup of this ThinkPad
 
 
 * Features (quirky)

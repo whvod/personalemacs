@@ -760,6 +760,33 @@ before packages are loaded."
       "L"  #'my/latex-live-preview
       "pa" #'preview-auto-mode))
 
+  ;; ---- Org: Alt-Enter adds the new heading below ----------------------------
+  ;; With the cursor at the start of a heading or list item (where j and k
+  ;; leave it), Org's M-RET puts the new one *above*. In normal state it now
+  ;; always goes below, and you're left in insert state to type it:
+  ;; - a heading: after this one's notes and sub-headings, at the same level
+  ;;   (the notes stay with their heading);
+  ;; - a list item: after this item and its sub-items, never splitting it,
+  ;;   with a [ ] box if this one has one.
+  ;; (In insert state M-RET is still Spacemacs's major-mode leader: M-RET
+  ;; M-RET there is Org's own.)
+  (defun my/org-meta-return-below ()
+    "New heading or list item below this one, then type it."
+    (interactive)
+    (cond ((save-excursion (beginning-of-line) (org-at-heading-p))
+           (org-insert-heading-respect-content))
+          ((org-at-item-p)
+           (let ((checkbox (org-at-item-checkbox-p)))
+             (end-of-line)
+             (let ((org-M-RET-may-split-line '((default . nil))))
+               (org-insert-item checkbox))))
+          (t (call-interactively #'org-meta-return)))
+    (evil-insert-state))
+  (with-eval-after-load 'org
+    (evil-define-key 'normal org-mode-map
+      (kbd "M-RET") #'my/org-meta-return-below
+      (kbd "<M-return>") #'my/org-meta-return-below))
+
   ;; ---- quirkyFeatures ---------------------------------------------------
   ;; Toys from this repo's quirky/ folder (`my/quirky-directory').
   (let ((quirky (my/quirky-directory)))
@@ -1565,6 +1592,211 @@ Side windows, such as the explorer, don't count and stay where they are."
           (window-state-put state new)
           (when selected (select-window new))))))
   (spacemacs/set-leader-keys "w+" #'my/window-layout-toggle)
+
+  ;; ---- ide-mode (SPC a i) -------------------------------------------------
+  ;; A window of its own for one project, like VS Code: the explorer on the
+  ;; left, the editor, a terminal underneath, and an AI pane on the right that
+  ;; you show and hide like Copilot Chat. The first time the pane opens in a
+  ;; window, it asks which AI to use:
+  ;;   claude          Claude Code, which sees the project through Emacs
+  ;;   copilot         GitHub Copilot CLI, running in the project's folder
+  ;;   personalserver  your own OpenAI-compatible server, in a gptel chat; set
+  ;;                   up with the same git config as quirky/ai_backends.py
+  ;; A hidden AI keeps running, so showing it again brings the chat back.
+  ;; The startup window is left as it is.
+  ;;   SPC a i i  open this project's IDE window (or go back to it)
+  ;;   SPC a i a  show / hide the AI pane
+  ;;   SPC a i s  switch this window's AI
+  (defconst my/ide-ai-servers '("claude" "copilot" "personalserver"))
+  (defvar my/ide-ai-last "claude"
+    "The AI picked last: the default next time. Kept across restarts.")
+  (with-eval-after-load 'savehist
+    (add-to-list 'savehist-additional-variables 'my/ide-ai-last))
+
+  (defun my/ide-name (root)
+    "ROOT's folder name, used in window and buffer names."
+    (file-name-nondirectory (directory-file-name root)))
+
+  (defun my/ide-root ()
+    "This IDE window's project; in any other window, the current buffer's."
+    (or (frame-parameter nil 'my/ide)
+        (my/project-root (or (buffer-file-name) default-directory))))
+
+  (defun my/ide-frame (root)
+    "The open IDE window for ROOT, or nil."
+    (cl-find-if (lambda (frame)
+                  (let ((r (frame-parameter frame 'my/ide)))
+                    (and r (file-equal-p r root))))
+                (frame-list)))
+
+  (defun my/ide-open ()
+    "Open the IDE window for the current buffer's project, or go back to it."
+    (interactive)
+    (let* ((file (buffer-file-name))
+           (root (my/project-root (or file default-directory)))
+           (frame (my/ide-frame root)))
+      (unless frame
+        ;; `my/laid-out': never given the startup layout (`my/layout-frame-p').
+        (setq frame (make-frame `((name . ,(format "IDE: %s" (my/ide-name root)))
+                                  (my/ide . ,root)
+                                  (my/laid-out . t)
+                                  (fullscreen . maximized))))
+        (with-selected-frame frame
+          (my/ide-build root file)))
+      (select-frame-set-input-focus frame)))
+
+  (defun my/ide-build (root file)
+    "Lay out this new window for ROOT: the editor showing FILE (else ROOT's
+folder), ROOT's own terminal underneath, the explorer on the left. The AI
+pane starts hidden, so opening the window asks nothing."
+    (let* ((editor-win (frame-root-window))
+           (term-win (split-window editor-win
+                                   (- (max 8 (round (* 0.3 (window-total-height editor-win)))))
+                                   'below)))
+      (set-window-parameter editor-win 'my/role 'editor)
+      (set-window-parameter term-win 'my/role 'terminal)
+      (with-selected-window editor-win
+        (if file (find-file file) (dired root)))
+      (with-selected-window term-win
+        (my/ide-terminal root))
+      ;; Help, magit and the like open in the editor, not over the terminal.
+      (set-window-dedicated-p term-win 'my/ide)
+      (with-selected-window editor-win
+        (let ((default-directory root))
+          (condition-case err
+              (treemacs-add-and-display-current-project-exclusively)
+            (error (message "The explorer didn't open: %s"
+                            (error-message-string err))))))
+      (select-window editor-win)
+      (message "IDE: %s   (SPC a i a: AI pane)" (abbreviate-file-name root))))
+
+  (defun my/ide-terminal (root)
+    "Show ROOT's own terminal in the selected window, starting it if needed."
+    (let* ((name (format "ide-term[%s]" (my/ide-name root)))
+           (buf (get-buffer (format "*%s*" name))))
+      (if (and buf (get-buffer-process buf))
+          (switch-to-buffer buf)
+        (when buf (kill-buffer buf))
+        (let ((default-directory (file-name-as-directory root)))
+          (ansi-term (or (bound-and-true-p shell-pop-term-shell) shell-file-name)
+                     name)))))
+
+  (defun my/ide-ai-window ()
+    "The AI pane in this window, if it's showing."
+    (cl-find-if (lambda (w) (eq (window-parameter w 'my/role) 'ide-ai))
+                (window-list nil 'nomini)))
+
+  (defun my/ide-ai-ask ()
+    "Ask which AI to use; it is the default next time."
+    (setq my/ide-ai-last
+          (completing-read (format "Which AI? (claude, copilot, personalserver) [%s]: "
+                                   my/ide-ai-last)
+                           my/ide-ai-servers nil t nil nil my/ide-ai-last)))
+
+  (defun my/ide-ai-toggle ()
+    "Show or hide the AI pane. The first time in a window, ask which AI."
+    (interactive)
+    (if-let ((win (my/ide-ai-window)))
+        (delete-window win)             ; the AI keeps running, out of sight
+      (my/ide-ai-show (or (frame-parameter nil 'my/ide-ai) (my/ide-ai-ask)))))
+
+  (defun my/ide-ai-switch ()
+    "Ask which AI this window uses, and show it. The old one keeps running."
+    (interactive)
+    (my/ide-ai-show (my/ide-ai-ask)))
+
+  (defun my/ide-ai-show (server)
+    "Show SERVER for this window's project in the AI pane, opening the pane."
+    (let* ((root (my/ide-root))
+           (_ (my/ide-ai-check server root)) ; a hint, before any pane opens
+           (win (my/ide-ai-window))
+           (new (not win)))
+      (when new
+        (let ((main (window-main-window)))
+          (setq win (split-window main (- (round (* 0.38 (window-total-width main))))
+                                  'right)))
+        (set-window-parameter win 'my/role 'ide-ai))
+      (condition-case err
+          (progn
+            (set-window-dedicated-p win nil)
+            (pcase server
+              ("claude" (unless (my/claude-show-running win root)
+                          (my/claude-start root nil win)))
+              ("copilot" (set-window-buffer win (my/ide-copilot-buffer root)))
+              ("personalserver" (set-window-buffer win (my/ide-server-buffer root))))
+            (set-window-dedicated-p win 'my/ide)
+            (set-frame-parameter nil 'my/ide-ai server)
+            (select-window win))
+        (error (when (and new (window-live-p win)) (delete-window win))
+               (signal (car err) (cdr err))))))
+
+  (defun my/ide-ai-check (server root)
+    "Stop with a hint if SERVER can't run yet."
+    (pcase server
+      ("copilot"
+       (unless (executable-find "copilot")
+         (user-error "Copilot CLI isn't installed: npm install -g @github/copilot, then copilot login")))
+      ("personalserver" (my/ide-server-settings root))))
+
+  (defun my/ide-copilot-buffer (root)
+    "The Copilot CLI running in ROOT, started if needed."
+    (require 'eat)
+    (let* ((name (format "copilot[%s]" (my/ide-name root)))
+           (buf (get-buffer (format "*%s*" name))))
+      (if (and buf (get-buffer-process buf))
+          buf
+        (let ((default-directory (file-name-as-directory root)))
+          (eat-make name "copilot")))))
+
+  (defun my/ide-git-config (root key)
+    "git config KEY as seen from ROOT (its repo's, else your global), or nil."
+    (let ((default-directory (file-name-as-directory root)))
+      (with-temp-buffer
+        (and (eql 0 (process-file "git" nil t nil "config" "--get" key))
+             (let ((value (string-trim (buffer-string))))
+               (and (not (string-empty-p value)) value))))))
+
+  (defun my/ide-server-from-url (url)
+    "Split URL, such as http://host:11434/v1, into (PROTOCOL HOST ENDPOINT),
+as gptel wants it. Like ai_backends.py, the chat goes to URL/chat/completions."
+    (let ((trimmed (and url (replace-regexp-in-string "/+\\'" "" url))))
+      (unless (and trimmed
+                   (string-match "\\`\\(https?\\)://\\([^/]+\\)\\(/.*\\)?\\'" trimmed))
+        (user-error "quirky-ai.serverUrl should look like http://HOST:PORT/v1, not %S" url))
+      (list (match-string 1 trimmed) (match-string 2 trimmed)
+            (concat (or (match-string 3 trimmed) "") "/chat/completions"))))
+
+  (defun my/ide-server-settings (root)
+    "(PROTOCOL HOST ENDPOINT MODEL) for your own AI server, or a hint to set it up."
+    (let ((url (my/ide-git-config root "quirky-ai.serverUrl"))
+          (model (my/ide-git-config root "quirky-ai.serverModel")))
+      (unless (and url model)
+        (user-error "Set up your server first: git config --global quirky-ai.serverUrl http://HOST:PORT/v1; git config --global quirky-ai.serverModel MODEL"))
+      (append (my/ide-server-from-url url) (list model))))
+
+  (defun my/ide-server-buffer (root)
+    "A gptel chat with your own AI server, for ROOT. C-c RET sends.
+Nothing from the project is added to it unless you add it."
+    (require 'gptel)
+    (pcase-let* ((`(,protocol ,host ,endpoint ,model) (my/ide-server-settings root))
+                 (backend (gptel-make-openai "Personal server"
+                            :protocol protocol :host host :endpoint endpoint
+                            :stream t :models (list (intern model))
+                            :header (lambda (_info)
+                                      (when-let ((key (getenv "QUIRKY_AI_SERVER_KEY")))
+                                        `(("Authorization" . ,(concat "Bearer " key)))))))
+                 (buf (gptel (format "*AI[%s]*" (my/ide-name root)))))
+      (with-current-buffer buf
+        (setq default-directory (file-name-as-directory root))
+        (setq-local gptel-backend backend
+                    gptel-model (intern model)))
+      buf))
+
+  (spacemacs/declare-prefix "ai" "ide")
+  (spacemacs/set-leader-keys
+    "aii" #'my/ide-open
+    "aia" #'my/ide-ai-toggle
+    "ais" #'my/ide-ai-switch)
 
   ;; ---- Every new window gets the layout, behind a cutscene ---------------
   ;; Each new Emacs window with nothing to open (the GUI at startup, and

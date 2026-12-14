@@ -42,6 +42,23 @@ previous file, `RET` open that line in the real file, `q` close
 | `SPC SPC SPC` (quick) or `M-m` | the SPC menu while typing in Claude |
 | `/exit` | end the Claude session |
 
+## ide-mode (`SPC a i ...`)
+
+A separate Emacs window for one project, like VS Code: explorer, editor,
+terminal, and an AI pane you show and hide. The startup window is left alone.
+
+| key | does |
+|---|---|
+| `SPC a i i` | open this project's IDE window (again: go back to it) |
+| `SPC a i a` | show / hide the AI pane; the first time it asks: claude, copilot or personalserver |
+| `SPC a i s` | switch this window's AI (the old one keeps running) |
+
+- copilot needs `npm install -g @github/copilot`, then `copilot login`.
+- personalserver uses the same settings as the rubber duck:
+  `git config --global quirky-ai.serverUrl http://HOST:PORT/v1` and
+  `git config --global quirky-ai.serverModel MODEL` (token, if any, in
+  `$QUIRKY_AI_SERVER_KEY`). It's a gptel chat: `C-c RET` sends.
+
 ## ansi-term (`SPC '`)
 
 | key | does |
@@ -59,7 +76,7 @@ previous file, `RET` open that line in the real file, `q` close
 |---|---|
 | `TAB` / `S-TAB` | fold this heading / the whole file |
 | `t` (or `C-c C-t`) | cycle TODO → CHECK → DONE |
-| `M-RET` | new heading or list item in the same style |
+| `M-RET` | new heading or list item below this one (after its notes), in the same style |
 | `C-c C-c` | tick the checkbox on this line; refresh a `[/]` count |
 | `M-j` / `M-k` | move a heading with its body down / up |
 | `SPC a o a` / `SPC a o c` | agenda / capture a quick note |

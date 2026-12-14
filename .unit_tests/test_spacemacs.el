@@ -94,7 +94,11 @@ must be among the states of that `evil-define-key'."
                   my/quit-fresh my/note-fresh-start my/take-fresh-start-note
                   my/fresh-pick my/show-in my/claude-buffer-p my/window-layout-toggle
                   my/layout-frame-p my/layout-frame my/layout-frame-build
-                  my/note-client-files my/layout-client-frame my/claude-show-running))
+                  my/note-client-files my/layout-client-frame my/claude-show-running
+                  my/org-meta-return-below
+                  my/ide-open my/ide-build my/ide-terminal my/ide-ai-toggle
+                  my/ide-ai-switch my/ide-ai-show my/ide-ai-check
+                  my/ide-copilot-buffer my/ide-server-buffer my/ide-server-from-url))
     (should (st-def 'defun name))))
 
 (ert-deftest st-claude-terminal-keys ()
@@ -142,7 +146,15 @@ must be among the states of that `evil-define-key'."
                                         collect (cons k (st-unquote cmd))))))
     (should (eq (cdr (assoc "'" pairs)) 'my/term-here))
     (should (eq (cdr (assoc "acc" pairs)) 'claude-code-ide))
-    (should (eq (cdr (assoc "w+" pairs)) 'my/window-layout-toggle))))
+    (should (eq (cdr (assoc "w+" pairs)) 'my/window-layout-toggle))
+    (should (eq (cdr (assoc "aii" pairs)) 'my/ide-open))
+    (should (eq (cdr (assoc "aia" pairs)) 'my/ide-ai-toggle))
+    (should (eq (cdr (assoc "ais" pairs)) 'my/ide-ai-switch))))
+
+(ert-deftest st-org-alt-enter-key ()
+  "Alt-Enter in an Org file, normal state, adds the new heading below."
+  (should (eq (st-key-command 'org-mode-map "M-RET" 'normal) 'my/org-meta-return-below))
+  (should (eq (st-key-command 'org-mode-map "<M-return>" 'normal) 'my/org-meta-return-below)))
 
 (ert-deftest st-hooks-and-settings ()
   (let ((hooks (mapcar (lambda (f) (cons (st-unquote (nth 1 f)) (st-unquote (nth 2 f))))
@@ -656,5 +668,103 @@ STACKED or side by side. Returns (EXPLORER A B)."
         (should-not st-stopped)
         (should (equal started (list frame nil 'hold)))
         (should (equal (car timers) (list 0.3 nil #'my/layout-frame-build frame)))))))
+
+;;; Alt-Enter in Org
+
+(defun st-org-alt-enter (text &optional line)
+  "TEXT after Alt-Enter with the cursor at the start of LINE (default 1),
+and NEW typed. Real Org; evil's insert state stubbed."
+  (require 'org)
+  (st-load 'defun 'my/org-meta-return-below)
+  (with-temp-buffer
+    (org-mode)
+    (insert text)
+    (goto-char (point-min))
+    (forward-line (1- (or line 1)))
+    (cl-letf (((symbol-function 'evil-insert-state) #'ignore))
+      (my/org-meta-return-below))
+    (insert "NEW")
+    (buffer-string)))
+
+(ert-deftest st-org-alt-enter-heading-goes-below ()
+  "At the start of a heading the new one goes below, after its notes."
+  (should (equal (st-org-alt-enter "* TODO a\n* TODO b\n")
+                 "* TODO a\n* NEW\n* TODO b\n"))
+  (should (equal (st-org-alt-enter "* TODO a\nnotes\n** child\n* TODO b\n")
+                 "* TODO a\nnotes\n** child\n* NEW\n* TODO b\n"))
+  (should (equal (st-org-alt-enter "* a\n** x\n** y\n" 2)
+                 "* a\n** x\n** NEW\n** y\n")))
+
+(ert-deftest st-org-alt-enter-item-goes-below ()
+  "At the start of a list item the new one goes below it, never splitting
+it; a [ ] box carries over."
+  (should (equal (st-org-alt-enter "- [ ] a\n  more a\n- [ ] b\n")
+                 "- [ ] a\n  more a\n- [ ] NEW\n- [ ] b\n"))
+  (should (equal (st-org-alt-enter "* h\n- a\n  - sub\n- b\n" 2)
+                 "* h\n- a\n  - sub\n- NEW\n- b\n")))
+
+;;; ide-mode (SPC a i)
+
+(ert-deftest st-ide-server-url ()
+  "quirky-ai.serverUrl is split for gptel the way ai_backends.py posts to it."
+  (st-load 'defun 'my/ide-server-from-url)
+  (should (equal (my/ide-server-from-url "http://host:11434/v1")
+                 '("http" "host:11434" "/v1/chat/completions")))
+  (should (equal (my/ide-server-from-url "https://ai.example.org/v1/")
+                 '("https" "ai.example.org" "/v1/chat/completions")))
+  (should (equal (my/ide-server-from-url "http://host:8080/")
+                 '("http" "host:8080" "/chat/completions")))
+  (should-error (my/ide-server-from-url nil) :type 'user-error)
+  (should-error (my/ide-server-from-url "host:11434/v1") :type 'user-error))
+
+(ert-deftest st-ide-ai-pane-toggles ()
+  "SPC a i a: the first time it asks and opens the pane; then it hides it,
+and shows the same chat again without asking."
+  (dolist (f '(my/ide-ai-window my/ide-ai-ask my/ide-ai-toggle my/ide-ai-show))
+    (st-load 'defun f))
+  (st-load 'defconst 'my/ide-ai-servers)
+  (st-load 'defvar 'my/ide-ai-last)
+  (set-frame-size (selected-frame) 200 50)
+  (delete-other-windows)
+  (set-frame-parameter nil 'my/ide-ai nil)
+  (let ((asked 0)
+        (chat (get-buffer-create "*claude-code[proj]*")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'my/ide-root) (lambda () "/tmp/proj/"))
+                  ((symbol-function 'my/ide-ai-check) #'ignore)
+                  ((symbol-function 'completing-read)
+                   (lambda (&rest _) (cl-incf asked) "claude"))
+                  ((symbol-function 'my/claude-show-running)
+                   (lambda (win _root) (set-window-buffer win chat) t)))
+          (my/ide-ai-toggle)
+          (should (= asked 1))
+          (let ((pane (my/ide-ai-window)))
+            (should pane)
+            (should (eq (window-buffer pane) chat))
+            (should (eq (selected-window) pane))
+            (should (= 2 (length (window-list nil 'nomini)))))
+          (my/ide-ai-toggle)
+          (should-not (my/ide-ai-window))
+          (should (buffer-live-p chat))           ; hidden, still running
+          (my/ide-ai-toggle)
+          (should (= asked 1))                    ; remembered for this window
+          (should (eq (window-buffer (my/ide-ai-window)) chat)))
+      (set-frame-parameter nil 'my/ide-ai nil)
+      (delete-other-windows)
+      (kill-buffer chat))))
+
+(ert-deftest st-ide-ai-pane-not-opened-on-error ()
+  "If the AI can't start (say Copilot isn't installed), no empty pane is left."
+  (dolist (f '(my/ide-ai-window my/ide-ai-show))
+    (st-load 'defun f))
+  (set-frame-size (selected-frame) 200 50)
+  (delete-other-windows)
+  (cl-letf (((symbol-function 'my/ide-root) (lambda () "/tmp/proj/"))
+            ((symbol-function 'my/ide-ai-check) #'ignore)
+            ((symbol-function 'my/ide-copilot-buffer)
+             (lambda (_) (error "copilot exited"))))
+    (should-error (my/ide-ai-show "copilot"))
+    (should-not (my/ide-ai-window))
+    (should (= 1 (length (window-list nil 'nomini))))))
 
 ;;; test_spacemacs.el ends here
