@@ -54,6 +54,17 @@ headers and diff navigation. Done in ~e284ba2~, to be tested.
 *** TODO Getting to the top of the chat is clunky
 Used to a scroll bar or a quick Vim jump. What do you suggest? Scrolling
 with the touchpad is also jumpy. i would say a scroll bar would be nice and easy
+*** TODO Typing in ansi-term goes invisible (seen at zsh's ~dquote>~ prompt)
+Seen Dec 17 2026: in the ansi-term pane, a ~git commit -m "...~ with an
+unclosed quote went to ~dquote>~, and what was typed after that didn't show.
+The shell got it (the commit worked, and the text was in the buffer when
+copied), so the display didn't follow the input.
+Guesses: the window doesn't scroll to the process mark, or zsh's
+~$COLUMNS~ doesn't match the pane width (the prompt line began with ~%~
+and a long run of spaces, so ~PROMPT_SP~ padded past the edge).
+Next time: scroll down to see whether the text is below the window,
+and compare ~echo $COLUMNS~ with the pane width.
+
 *** DONE dark blue in the ansi-term is hard to read against the black background. make that blue lighter
 Emacs's default terminal blue (~blue2~, #0000ee) is now #6fa8ff, bright
 blue #9cc4ff (~my/term-blue~ in =home/.spacemacs=). Applies to ansi-term,
@@ -112,6 +123,10 @@ issues (one heading = one issue). Needs ~gh auth login~.
 ** Step 5: emacs boot up
 *** TODO home buffer is still visible after space q r, i want that hidden with the gojo animation
 ** Ideas
+*** TODO Live preview when picking a theme
+While moving through the theme list (~SPC T s~, ~themes-megapack~), each
+theme shows on the whole Emacs window right away. RET keeps it; C-g puts
+the old theme (~ujelly~) back.
 *** TODO Git aliases launch a full git view in a new Emacs
 A nice, fully featured git setup that clearly shows what's going on.
 Maybe a new alias: a supercharged git status / summary.
