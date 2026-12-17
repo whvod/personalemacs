@@ -12,6 +12,9 @@
 #   --stat        files + how many lines changed
 #   --name-only   just the file names
 #
+# The `#:` line above each alias is its one-line help: `git -h` (in zsh, via
+# git/help.zsh) and `git custom` list them. Give a new alias one too.
+#
 # An alias starting with ! runs in the shell (sh). `f() { ...; }; f` wraps
 # it in a function so it can take arguments ($1, $2, "$@").
 
@@ -19,17 +22,20 @@
 	# Everything GitHub doesn't have yet: unpushed commits AND uncommitted
 	# edits, as one diff against the branch on GitHub (as of the last fetch).
 	#   git unpushed          git unpushed --stat
+	#: Show everything GitHub doesn't have: unpushed commits + uncommitted edits
 	unpushed = "!\"$HOME/git/personalemacs/git/view.sh\" unpushed diff \
 		--log @{upstream}..HEAD git diff @{upstream}"
 
 	# Only what's staged (git add-ed): exactly what the next commit will hold.
 	#   git staged            git staged --stat
+	#: Show exactly what the next commit will contain (the git add-ed changes)
 	staged = "!\"$HOME/git/personalemacs/git/view.sh\" staged diff git diff --cached"
 
 	# What the last N commits changed, combined into one diff (default N=1).
 	# Uncommitted edits are not included.
 	#   git last              the last commit
 	#   git last 5 --stat     files changed by the last 5 commits
+	#: Show what the last N commits changed, as one diff (git last 3; default 1)
 	last = "!f() { \
 		case \"$1\" in \
 			''|*[!0-9]*) n=1 ;; \
@@ -43,12 +49,20 @@
 	# included). Starts from the last commit made before that time.
 	# Words git doesn't understand ("banana", "5 min") are refused with
 	# suggestions instead of being silently ignored. See git/since.sh.
-	#   git since yesterday   git since \"2 hours ago\" --stat   git since 2026-12-01
+	#   git since yesterday   git since "2 hours ago" --stat   git since 2026-12-01
+	#: Show everything changed since a time (git since yesterday / "2 hours ago")
 	since = "!\"$HOME/git/personalemacs/git/since.sh\""
 
 	# One screen, no diffs: branch, ahead/behind GitHub (as of the last
 	# fetch), then staged / not staged / untracked files and unpushed
 	# commits. Empty sections are left out. See git/summary.sh.
 	#   git summary
+	#: Sum up the repo on one screen: branch, ahead/behind, files, unpushed
 	summary = "!\"$HOME/git/personalemacs/git/view.sh\" summary org \
 		\"$HOME/git/personalemacs/git/summary.sh\""
+
+	# This list with the full notes above each command; `git -h` in zsh
+	# shows the one-line version under git's own list. See git/help.sh.
+	#   git custom            git custom --short
+	#: List these custom commands with their full notes and examples
+	custom = "!\"$HOME/git/personalemacs/git/help.sh\""

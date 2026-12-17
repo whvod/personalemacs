@@ -133,6 +133,10 @@ bindkey -M vicmd '^R' history-incremental-search-backward
 # (lives in ~/git/personalemacs/quirky, branch quirkyFeatures)
 [[ -r ~/git/personalemacs/quirky/ai-commit.zsh ]] && source ~/git/personalemacs/quirky/ai-commit.zsh
 
+# git -h / git help also list the custom git commands (after ai-commit.zsh,
+# whose git() it wraps). Outside zsh: git custom
+[[ -r ~/git/personalemacs/git/help.zsh ]] && source ~/git/personalemacs/git/help.zsh
+
 # Emacs ansi-term: after each command, tell Emacs which directory the shell is
 # in, so SPC f f / SPC f j / dired start there. term.el reads these escape
 # lines silently. User and host must be sent too, or Emacs treats the path as

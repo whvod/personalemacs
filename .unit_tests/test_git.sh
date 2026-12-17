@@ -101,6 +101,18 @@ if command -v script >/dev/null 2>&1; then
   v=$(PATH="$tmp/bin:$PATH" script -qc 'git last' /dev/null | tr -d '\r')
   contains 'Emacs running: says it opened there' "$v" 'opened in Emacs'
   contains 'Emacs running: asks Emacs to open the view' "$(cat "$tmp/emacsclient-args")" 'my/git-view-open'
+  args=$(cat "$tmp/emacsclient-args")
+  contains 'git last: Emacs gets the name' "$args" ':name "last-1"'
+  contains 'git last: before is the commit before' "$args" ":base \"$(git rev-parse HEAD~1)\""
+  contains 'git last: after is the last commit' "$args" ":new \"$(git rev-parse HEAD)\""
+  PATH="$tmp/bin:$PATH" script -qc 'git unpushed' /dev/null >/dev/null
+  args=$(cat "$tmp/emacsclient-args")
+  contains 'git unpushed: before is GitHub'"'"'s copy' "$args" ":base \"$(git rev-parse @{upstream})\""
+  contains 'git unpushed: after is your files' "$args" ':new "worktree"'
+  PATH="$tmp/bin:$PATH" script -qc 'git staged' /dev/null >/dev/null
+  args=$(cat "$tmp/emacsclient-args")
+  contains 'git staged: before is HEAD' "$args" ":base \"$(git rev-parse HEAD)\""
+  contains 'git staged: after is the staged copy' "$args" ':new "index"'
 
   git stash -q
   v=$(PATH="$tmp/bin:$PATH" script -qc 'git staged' /dev/null | tr -d '\r')
@@ -115,5 +127,30 @@ readme=$(cat "$repo/docs/cheatsheet.md")
 for name in $(git config -f "$repo/git/aliases.gitconfig" --name-only --get-regexp '^alias\.' | sed 's/^alias\.//'); do
   contains "cheat sheet documents git $name" "$readme" "\`git $name"
 done
+
+echo '# git custom / git -h'
+full=$(git custom)
+short=$("$repo/git/help.sh" --short)
+for name in $(git config -f "$repo/git/aliases.gitconfig" --name-only --get-regexp '^alias\.' | sed 's/^alias\.//'); do
+  line=$(printf '%s\n' "$short" | grep "^   $name ")
+  case $line in
+    *[a-z]*' '*[a-z]*[a-z]*) ok "git $name has a #: help line" ;;
+    *) fail "git $name has a #: help line (add one above it in aliases.gitconfig)" "$short" ;;
+  esac
+  contains "git custom documents git $name" "$full" "git $name:"
+done
+contains 'git custom shows the examples' "$full" 'git last 5 --stat'
+lacks 'git custom leaves out the alias bodies' "$full" 'view.sh'
+if command -v zsh >/dev/null 2>&1; then
+  h=$(zsh -fc "git() { echo inner \$*; }; source '$repo/git/help.zsh'; git -h; git status x")
+  contains 'zsh git -h: git'"'"'s own list' "$h" 'collaborate'
+  contains 'zsh git -h: then the custom commands' "$h" 'custom commands'
+  contains 'zsh: other commands go to the git() defined before' "$h" 'inner status x'
+  h=$(zsh -fc "source '$repo/git/help.zsh'; source '$repo/git/help.zsh'; git -h >/dev/null; echo \$?; git >/dev/null; echo \$?")
+  same 'zsh: sourcing twice is safe; git -h / git keep git'"'"'s exit status' \
+    "$h" "$(git -h >/dev/null; echo $?; git >/dev/null; echo $?)"
+else
+  echo '  skip  zsh not installed: git -h wrapper'
+fi
 
 finish

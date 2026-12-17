@@ -137,6 +137,19 @@ must be among the states of that `evil-define-key'."
                   my/ide-reset-ide-layout my/claude-classic-mode my/claude-scroll-bar
                   my/merge-button my/merge-choose my/merge-click my/merge-status
                   my/merge-bar my/merge-buttons-refresh my/merge-nav
+                  my/view-frame my/git-view-parse my/git-view-runs my/git-view-blame
+                  my/git-view-unpushed my/git-view-where my/git-view-file-wheres
+                  my/git-view-pill my/git-view-where-pills my/git-view-status
+                  my/git-view-path my/git-view-counts my/git-view-button
+                  my/git-view-rev-label my/git-view-summary my/git-view-file-bar
+                  my/git-view-hunk-bar my/git-view-gutter my/git-view-faces
+                  my/git-view-dress my/git-view-toggle-raw my/git-view-file-at-point
+                  my/git-view-visit my/git-view-rev-buffer my/git-view-side-by-side
+                  my/merge-in-frame my/merge-diff-counts my/merge-commits my/merge-count
+                  my/merge-numstat my/merge-github-line my/merge-analysis-commit-lines
+                  my/merge-where-counts my/merge-analysis-text my/merge-analysis-live
+                  my/merge-analysis-window my/merge-analysis-show my/merge-analysis-start
+                  my/merge-analysis-toggle my/merge-analysis-refresh my/merge-analysis-off
                   my/drag-line-keep-going my/process-resize-after-drag
                   my/process-resize-after-drop my/claude-mode-line my/gc-when-idle
                   my/qutebrowser-edit-setup))
@@ -278,6 +291,123 @@ must be among the states of that `evil-define-key'."
           (kill-buffer))
       (delete-file file)
       (delete-directory root))))
+
+(defun st-load-git-view ()
+  "The git views' functions, from .spacemacs."
+  (dolist (head '(defvar-local defconst defface))
+    (dolist (form (st-find head))
+      (when (string-match-p "\\`my/git-view" (symbol-name (cadr form)))
+        (eval form t))))
+  (dolist (form (st-find 'defun))
+    (when (string-match-p "\\`my/\\(git-view\\|view-frame\\)" (symbol-name (cadr form)))
+      (eval form t)))
+  (dolist (f '(my/git-lines my/merge-button my/merge-tag my/ml-text))
+    (st-load 'defun f)))
+
+(defmacro st-with-git (&rest body)
+  "BODY in a fresh folder `dir', with `git' (must succeed) and `put' (write
+a file) at hand, and git's settings kept out of the way."
+  `(st-in-temp-dir
+    (let ((default-directory dir)
+          (process-environment (append '("GIT_AUTHOR_NAME=Ada" "GIT_AUTHOR_EMAIL=ada@x"
+                                         "GIT_COMMITTER_NAME=Ada" "GIT_COMMITTER_EMAIL=ada@x"
+                                         "GIT_CONFIG_GLOBAL=/dev/null")
+                                       process-environment)))
+      (cl-flet ((git (&rest args) (should (eql 0 (apply #'call-process "git" nil nil nil args))))
+                (put (name text) (write-region text nil (expand-file-name name dir))))
+        ,@body))))
+
+(ert-deftest st-git-view-parse ()
+  "A diff's files: added, deleted, renamed, binary, changed; their lines."
+  (st-load-git-view)
+  (with-temp-buffer
+    (insert "# git x\n#\n"
+            "diff --git a/m.c b/m.c\nindex 1..2 100644\n--- a/m.c\n+++ b/m.c\n"
+            "@@ -1,3 +1,4 @@ int main()\n a\n-b\n+B\n+C\n c\n"
+            "@@ -10,2 +11,1 @@\n x\n-y\n\\ No newline at end of file\n"
+            "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n"
+            "@@ -0,0 +1 @@\n+new\n"
+            "diff --git a/d.txt b/d.txt\ndeleted file mode 100644\n--- a/d.txt\n+++ /dev/null\n"
+            "@@ -1 +0,0 @@\n-gone\n"
+            "diff --git a/old.h b/new.h\nsimilarity index 100%\nrename from old.h\nrename to new.h\n"
+            "diff --git a/p.png b/p.png\nBinary files a/p.png and b/p.png differ\n")
+    (let ((files (my/git-view-parse)))
+      (should (equal (mapcar (lambda (f) (plist-get f :status)) files) '("M" "A" "D" "R" "B")))
+      (let* ((m (car files)) (hunks (plist-get m :hunks)))
+        (should (= 2 (length hunks)))
+        (should (equal (plist-get (car hunks) :added) '(2 3)))
+        (should (equal (plist-get (car hunks) :func) "int main()"))
+        (should (= 1 (plist-get (cadr hunks) :new-len)))
+        (should (equal (list (plist-get m :plus) (plist-get m :minus)) '(2 2)))
+        (should (equal (buffer-substring (plist-get m :beg) (plist-get m :head-end))
+                       "diff --git a/m.c b/m.c\nindex 1..2 100644\n--- a/m.c\n+++ b/m.c\n")))
+      (should (equal (my/git-view-path (nth 3 files)) "old.h → new.h"))
+      ;; No change in it: its header runs to the next file.
+      (should (equal (buffer-substring (plist-get (nth 3 files) :beg) (plist-get (nth 3 files) :head-end))
+                     "diff --git a/old.h b/new.h\nsimilarity index 100%\nrename from old.h\nrename to new.h\n"))
+      (should (= (plist-get (nth 4 files) :head-end) (point-max)))))
+  (should (equal (my/git-view-runs '(1 2 3 7 9 10)) '((1 . 3) (7 . 7) (9 . 10)))))
+
+(ert-deftest st-git-view-says-where-lines-stand ()
+  "git unpushed's view: each added line on GitHub, committed but not
+pushed, or not committed; the bars and summary say so; r shows the raw diff."
+  (st-load-git-view)
+  (st-with-git
+   (call-process "git" nil nil nil "init" "-q" "--bare" "hub.git")
+   (make-directory "w")
+   (let ((default-directory (expand-file-name "w/" dir)))
+     (git "init" "-q" "-b" "main") (git "remote" "add" "origin" "../hub.git")
+     (put "w/a.c" "1\n2\n3\n4\n5\n6\n7\n8\n9\n") (git "add" ".") (git "commit" "-qm" "base")
+     (git "push" "-q" "-u" "origin" "main")
+     (put "w/a.c" "1\n2\n3\n4\nfive\n6\n7\n8\n9\n") (git "commit" "-qam" "five, not pushed")
+     (put "w/a.c" "1\n2\n3\n4\nfive\n6\n7\n8\nnine\n")   ; not committed
+     (let ((diff (make-temp-file "gv-" nil ".diff"))
+           (default-directory (expand-file-name "w/" dir))
+           keys)
+       (with-temp-file diff
+         (insert "# git unpushed\n")
+         (call-process "git" nil t nil "diff" "origin/main"))
+       (unwind-protect
+           (cl-letf (((symbol-function 'evil-local-set-key)
+                      (lambda (_s key cmd) (push (cons key cmd) keys)))
+                     ((symbol-function 'select-frame-set-input-focus) #'ignore))
+             (my/git-view-open diff default-directory
+                               (list :name "unpushed" :range "origin/main..HEAD" :new "worktree"
+                                     :base (car (my/git-lines default-directory "rev-parse" "origin/main"))
+                                     :x ""))
+             (should-not (plist-member my/git-view-info :x)) ; view.sh's "" dropped
+             (should (eq (alist-get "s" keys nil nil #'equal) 'my/git-view-side-by-side))
+             (should (eq (alist-get "r" keys nil nil #'equal) 'my/git-view-toggle-raw))
+             (let* ((file (car my/git-view-files))
+                    (lines (plist-get file :lines)))
+               (should (eq (car (gethash 5 lines)) 'unpushed))
+               (should (equal (nth 2 (gethash 5 lines)) "five, not pushed"))
+               (should (eq (car (gethash 9 lines)) 'edit))
+               (should (equal (mapcar #'car (plist-get file :wheres)) '(unpushed edit))))
+             (let ((shown (mapconcat (lambda (o) (or (overlay-get o 'display) "")) my/git-view-overlays "")))
+               (should (string-match-p "before  origin/main @ .*(on GitHub)" shown))
+               (should (string-match-p "↑ not pushed .*five, not pushed" shown))
+               (should (string-match-p "✎ not committed" shown))
+               (should (string-match-p "⇄ Side by side" shown)))
+             (should (> left-margin-width 0))
+             (should header-line-format)
+             (my/git-view-toggle-raw)
+             (should-not my/git-view-overlays)
+             (should (= left-margin-width 0))
+             (my/git-view-toggle-raw)
+             (should my/git-view-overlays)
+             (kill-buffer))
+         (delete-file diff))))))
+
+(ert-deftest st-git-view-pushed-and-local ()
+  "A commit GitHub has is `pushed'; with no remote at all, `local'."
+  (st-load-git-view)
+  (should (eq (my/git-view-where "0000000000000000000000000000000000000000" :no-remote) 'edit))
+  (should (eq (my/git-view-where "abc" :no-remote) 'local))
+  (let ((set (make-hash-table :test #'equal)))
+    (puthash "abc" t set)
+    (should (eq (my/git-view-where "abc" set) 'unpushed))
+    (should (eq (my/git-view-where "def" set) 'pushed))))
 
 (ert-deftest st-clipboard-log-skips-secrets ()
   (st-load 'defvar 'my/clip-secret-regexp)
@@ -1161,6 +1291,47 @@ side (author, subject), and a % in a subject shows as itself."
                                  label))
          (should (string-match-p "ada@x" (get-text-property 0 'help-echo label)))
          (should (string-match-p "100% faster" (get-text-property 0 'help-echo label))))))))
+
+(ert-deftest st-merge-analysis ()
+  "The merge's analysis: what comes into what, each side's commits pushed
+or not, the ones that touch the file, and the warnings."
+  (st-load-git-view)
+  (dolist (form (st-find 'defun))
+    (when (string-match-p "\\`my/merge-\\(analysis-text\\|commits\\|count\\|numstat\\|github-line\\|analysis-commit-lines\\|where-counts\\|sides\\)"
+                          (symbol-name (cadr form)))
+      (eval form t)))
+  (st-load 'defface 'my/merge-analysis-head)
+  (dolist (f '(my/ide-conflicted-files my/merge-pane-label))
+    (st-load 'defun f))
+  (st-with-git
+   (call-process "git" nil nil nil "init" "-q" "--bare" "hub.git")
+   (make-directory "w")
+   (let ((default-directory (expand-file-name "w/" dir)))
+     (git "init" "-q" "-b" "main") (git "remote" "add" "origin" "../hub.git")
+     (put "w/u.h" "9600\n") (put "w/x.c" "x\n") (git "add" ".") (git "commit" "-qm" "base")
+     (git "push" "-q" "-u" "origin" "main")
+     (git "checkout" "-qb" "board")
+     (put "w/u.h" "57600\n") (git "commit" "-qam" "board: 57600 baud")
+     (git "push" "-q" "-u" "origin" "board")
+     (put "w/x.c" "x2\n") (git "commit" "-qam" "board: x, only here")
+     (git "checkout" "-q" "main")
+     (put "w/u.h" "115200\n") (git "commit" "-qam" "logger: faster")
+     (call-process "git" nil nil nil "merge" "-q" "board")
+     (let* ((root default-directory)
+            (text (my/merge-analysis-text root "u.h" (my/merge-sides root) '(1 1 0 0))))
+       (should (string-match-p "git merge: bringing .*board" text))
+       (should (string-match-p "into .*main, the branch you're on" text))
+       (should (string-match-p "On GitHub as origin/main: 1 ahead (not pushed), 0 behind" text))
+       (should (string-match-p "On GitHub as origin/board: 1 ahead (not pushed)" text))
+       (should (string-match-p "↑ not pushed .* logger: faster .*◆ this file" text))
+       (should (string-match-p "✓ on GitHub .* board: 57600 baud .*◆ this file" text))
+       (should (string-match-p "↑ not pushed .* board: x, only here" text))
+       (should-not (string-match-p "only here[^\n]*◆ this file" text))
+       (should (string-match-p "▶ u\\.h  (this one)" text))
+       (should (string-match-p "Merged cleanly, already staged: x\\.c" text))
+       (should (string-match-p "1 conflict: both sides changed" text))
+       (should (string-match-p "1 of board's commits isn't on GitHub" text))
+       (should (string-match-p "git push puts 4 commits on origin/main: 3 commits from the two sides" text))))))
 
 (ert-deftest st-merge-progress-counts-conflicts ()
   "The result's label counts the conflict markers left."

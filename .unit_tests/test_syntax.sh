@@ -8,7 +8,7 @@ for f in git/*.sh ide/*.sh .unit_tests/*.sh .githooks/*; do
 done
 
 if command -v zsh >/dev/null 2>&1; then
-  for f in quirky/ai-commit.zsh home/.zshrc home/.zsh-clipboard.zsh; do
+  for f in quirky/ai-commit.zsh git/help.zsh home/.zshrc home/.zsh-clipboard.zsh; do
     check "zsh -n $f" zsh -n "$f"
   done
 else

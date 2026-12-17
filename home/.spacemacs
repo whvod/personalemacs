@@ -1270,20 +1270,71 @@ With nothing selected, switch to copy mode (read-only text: v, y, hjkl)."
 
   ;; ---- git views (git/view.sh) --------------------------------------------
   ;; git last / since / unpushed / staged / summary save their output in
-  ;; /tmp/git-view/ and open it here, in place of the window you ran them
-  ;; from. q closes it and brings that window's buffer back.
+  ;; /tmp/git-view/ and open it here, each in a window (frame) of its own,
+  ;; maximized, kept out of the Spacemacs layouts (SPC l). q closes it.
+  ;; A diff is dressed like VS Code's: see "git views: a diff like VS Code's".
+  (defun my/view-frame (name &rest params)
+    "A new window (frame) called NAME, maximized, with one window in it, for
+a git view or a 3-way merge. It stays out of the Spacemacs layouts (SPC l)
+and never gets the startup layout. PARAMS: more frame parameters, as
+\(PARAM . VALUE) pairs. Nil when there's no graphical display to open on."
+    (when-let ((gui (if (display-graphic-p) (selected-frame)
+                      (cl-find-if #'display-graphic-p (frame-list)))))
+      (let ((frame (with-selected-frame gui
+                     (let ((persp-init-new-frame-behaviour-override 'persp-ignore))
+                       (make-frame `((name . ,name) (my/laid-out . t)
+                                     (fullscreen . maximized) ,@params))))))
+        (with-selected-frame frame
+          (let ((ignore-window-parameters t))
+            (delete-other-windows)))
+        frame)))
+
   (defun my/git-view-quit ()
-    "Close this git view."
+    "Close this git view, and its window if it opened in one of its own."
     (interactive)
-    (quit-window t))
-  (defun my/git-view-open (file root)
-    "Show git view FILE read-only. ROOT is the repo, so RET in a diff
-opens the real file."
-    (let ((buf (find-file-noselect file)))
+    (let ((frame (selected-frame)))
+      (if (not (frame-parameter frame 'my/git-view))
+          (quit-window t)
+        (kill-buffer)
+        (when (frame-live-p frame)
+          (condition-case nil (delete-frame frame)
+            (error (quit-window))))))) ; the last window: keep it
+
+  (defvar-local my/git-view-info nil
+    "In a git view: what its diff compares, a plist from git/view.sh:
+:name   the command: unpushed, staged, last-3, since-yesterday...
+:range  its commits, as A..B (none for staged)
+:base   the commit the diff starts from (before)
+:new    what it ends at (after): \"worktree\" (your files now, edits
+        included), \"index\" (staged) or a commit.")
+
+  (defun my/git-view-open (file root &optional info)
+    "Show git view FILE read-only, in a window of its own. ROOT is the repo,
+so RET in a diff opens the real file. INFO: `my/git-view-info'."
+    (setq info (cl-loop for (k v) on info by #'cddr  ; view.sh's "": none
+                        unless (member v '("" nil)) append (list k v)))
+    (let ((buf (find-file-noselect file))
+          (frame (and (not noninteractive)
+                      (my/view-frame (format "git %s · %s"
+                                             (or (plist-get info :name) (file-name-base file))
+                                             (file-name-nondirectory (directory-file-name root)))
+                                     '(my/git-view . t)))))
       (with-current-buffer buf
         (setq default-directory (file-name-as-directory root))
         (read-only-mode 1)
-        (evil-local-set-key 'normal "q" #'my/git-view-quit))
+        (evil-local-set-key 'normal "q" #'my/git-view-quit)
+        (when (derived-mode-p 'diff-mode)
+          (setq my/git-view-info info)
+          ;; The bars and colours say it all: no · for spaces, $ at line ends.
+          (when (bound-and-true-p whitespace-mode) (whitespace-mode -1))
+          (setq-local whitespace-style nil)
+          (evil-local-set-key 'normal "s" #'my/git-view-side-by-side)
+          (evil-local-set-key 'normal "r" #'my/git-view-toggle-raw)
+          (condition-case err
+              (my/git-view-dress)
+            (error (message "git view: showing the plain diff (%s)"
+                            (error-message-string err))))))
+      (when frame (select-frame frame))
       (switch-to-buffer buf)
       (select-frame-set-input-focus (selected-frame))))
 
@@ -1295,6 +1346,589 @@ opens the real file."
       "}"               #'diff-file-next
       "{"               #'diff-file-prev
       (kbd "RET")       #'diff-goto-source))
+
+  ;; ---- git views: a diff like VS Code's -----------------------------------
+  ;; A diff from git unpushed / staged / last / since shows:
+  ;;   - on top, a summary: what is compared with what (before → after), the
+  ;;     commits in it (pushed or not), and each file (click to go there)
+  ;;   - a bar over each file: A added, M changed, D deleted, R renamed, how
+  ;;     many lines, where its changes stand, and buttons: ↗ Open, ⇄ Side by side
+  ;;   - a bar over each change (hunk): which lines, in which function, and
+  ;;     where they stand: the commit, and whether it's pushed
+  ;;   - line numbers down the left (before, after) and a mark on each added
+  ;;     line, coloured by where it stands:
+  ;;       ✓ on GitHub (green)   ↑ committed, not pushed (blue)
+  ;;       ✎ not committed (amber)   + staged (purple)
+  ;;     (git blame of the added lines; "pushed" is as of the last fetch)
+  ;;   - green behind added lines, red behind removed, brighter on the words
+  ;;     that changed
+  ;; Keys: s side by side (Ediff, this file before | after), r the raw diff
+  ;; and back, TAB / S-TAB, } / {, RET as before, q close.
+  (defconst my/git-view-wheres
+    '((pushed   "✓ on GitHub"     "#73c991"
+                "Committed and pushed: GitHub has it (as of the last fetch).")
+      (unpushed "↑ not pushed"    "#4a9eff"
+                "Committed here, not on GitHub yet: git push sends it.")
+      (local    "● committed"     "#4a9eff"
+                "Committed. This repo has no remote, so nothing is pushed.")
+      (edit     "✎ not committed" "#e2c08d"
+                "An edit in your files, not committed yet.")
+      (staged   "+ staged"        "#b892f5"
+                "Staged (git add-ed): it goes in the next commit."))
+    "Where a changed line stands: (WHERE LABEL COLOUR HELP).")
+
+  (defface my/git-view-file-bar
+    '((t :background "#252a35" :foreground "#d7dae0" :extend t))
+    "The bar over each file in a git view.")
+  (defface my/git-view-hunk-bar
+    '((t :background "#1a1e26" :foreground "#8b95a7" :extend t))
+    "The bar over each change in a git view.")
+  (defface my/git-view-summary
+    '((t :background "#14171d" :foreground "#c5cad3" :extend t))
+    "The summary on top of a git view.")
+
+  (defvar-local my/git-view-files nil
+    "In a git view: its files, from `my/git-view-parse', with where their
+lines stand (`my/git-view-file-wheres').")
+  (defvar-local my/git-view-overlays nil
+    "In a git view: the overlays that dress it.")
+  (defvar-local my/git-view-unpushed nil
+    "In a git view: `my/git-view-unpushed' for its commits.")
+  (defvar-local my/git-view-raw nil
+    "In a git view: non-nil while it shows the raw diff (r).")
+
+  (defconst my/git-view-hunk-re
+    "^@@ -\\([0-9]+\\)\\(?:,[0-9]+\\)? \\+\\([0-9]+\\)\\(?:,\\([0-9]+\\)\\)? @@ ?\\(.*\\)$"
+    "A change's @@ line: old start, new start, new length, the text after.")
+
+  (defun my/git-view-parse ()
+    "The files in this diff, one plist each:
+:beg :head-end   where its `diff --git' line starts, and its first change
+                 (or the next file, when it has no change: binary, renamed)
+:old :new        its paths before and after
+:status          \"M\" changed, \"A\" added, \"D\" deleted, \"R\" renamed,
+                 \"B\" binary
+:plus :minus     lines added and removed
+:hunks           its changes, one plist each: :beg :end (the @@ line),
+                 :old-start :new-start :new-len, :func (after the @@),
+                 :added (new line numbers of its + lines), :plus :minus"
+    (save-excursion
+      (goto-char (point-min))
+      (let (files file hunk added (plus 0) (minus 0) (old-line 0) (new-line 0))
+        (cl-labels
+            ((end-hunk ()
+               (when hunk
+                 (setq hunk (append hunk (list :added (nreverse added)
+                                               :plus plus :minus minus)))
+                 (setq file (plist-put file :plus (+ plus (plist-get file :plus))))
+                 (setq file (plist-put file :minus (+ minus (plist-get file :minus))))
+                 (setq file (plist-put file :hunks (cons hunk (plist-get file :hunks))))
+                 (setq hunk nil added nil plus 0 minus 0)))
+             (end-file ()
+               (end-hunk)
+               (when file
+                 (setq file (plist-put file :hunks (nreverse (plist-get file :hunks))))
+                 (unless (plist-get file :head-end)
+                   (setq file (plist-put file :head-end (point))))
+                 (push file files)
+                 (setq file nil))))
+          (while (not (eobp))
+            (let ((bol (point)) (eol (line-end-position)))
+              (cond
+               ((looking-at "diff --git a/\\(.*\\) b/\\(.*\\)$")
+                (end-file)
+                (setq file (list :beg bol :head-end nil
+                                 :old (match-string-no-properties 1)
+                                 :new (match-string-no-properties 2)
+                                 :status "M" :plus 0 :minus 0 :hunks nil)))
+               ((null file))                ; the summary on top
+               ((looking-at my/git-view-hunk-re)
+                (end-hunk)
+                (unless (plist-get file :head-end)
+                  (setq file (plist-put file :head-end bol)))
+                (setq old-line (string-to-number (match-string 1))
+                      new-line (string-to-number (match-string 2))
+                      hunk (list :beg bol :end eol :old-start old-line :new-start new-line
+                                 :new-len (if (match-beginning 3)
+                                              (string-to-number (match-string 3))
+                                            1)
+                                 :func (string-trim (match-string-no-properties 4)))))
+               ((null hunk)                 ; the file's header lines
+                (cond ((looking-at "new file mode") (setq file (plist-put file :status "A")))
+                      ((looking-at "deleted file mode") (setq file (plist-put file :status "D")))
+                      ((looking-at "Binary files ") (setq file (plist-put file :status "B")))
+                      ((looking-at "rename from \\(.*\\)$")
+                       (setq file (plist-put file :old (match-string-no-properties 1))))
+                      ((looking-at "rename to \\(.*\\)$")
+                       (setq file (plist-put (plist-put file :status "R")
+                                             :new (match-string-no-properties 1))))))
+               ((eq (char-after) ?+) (push new-line added) (cl-incf plus) (cl-incf new-line))
+               ((eq (char-after) ?-) (cl-incf minus) (cl-incf old-line))
+               ((eq (char-after) ?\\))      ; \ No newline at end of file
+               (t (cl-incf old-line) (cl-incf new-line))))
+            (forward-line 1))
+          (end-file))
+        (nreverse files))))
+
+  (defun my/git-view-runs (lines)
+    "Line numbers LINES, in order, as (FIRST . LAST) runs."
+    (let (runs)
+      (dolist (n lines)
+        (if (and runs (= n (1+ (cdar runs))))
+            (setcdr (car runs) n)
+          (push (cons n n) runs)))
+      (nreverse runs)))
+
+  (defun my/git-view-blame (root rev path lines)
+    "Who wrote LINES (line numbers) of PATH in REV, or in your files as they
+are now when REV is nil: a hash table from line number to (HASH . SUBJECT).
+The hash is all zeros for a line not committed yet."
+    (let ((table (make-hash-table))
+          (subjects (make-hash-table :test #'equal))
+          hash)
+      (when lines
+        (let ((default-directory (file-name-as-directory root)))
+          (with-temp-buffer
+            (when (eql 0 (apply #'process-file "git" nil '(t nil) nil "blame" "--porcelain"
+                                (append (cl-mapcan (lambda (r) (list "-L" (format "%d,%d" (car r) (cdr r))))
+                                                   (my/git-view-runs lines))
+                                        (and rev (list rev))
+                                        (list "--" path))))
+              (goto-char (point-min))
+              (while (not (eobp))
+                (cond ((looking-at "\\([0-9a-f]\\{40,64\\}\\) [0-9]+ \\([0-9]+\\)")
+                       (setq hash (match-string 1))
+                       (puthash (string-to-number (match-string 2)) hash table))
+                      ((looking-at "summary \\(.*\\)")
+                       (puthash hash (match-string 1) subjects)))
+                (forward-line 1))
+              (maphash (lambda (n h) (puthash n (cons h (gethash h subjects)) table))
+                       table)))))
+      table))
+
+  (defun my/git-view-unpushed (root tip)
+    "The commits in TIP's history that no remote has (as of the last fetch),
+a hash table of full hashes; :no-remote when the repo has no remote."
+    (if (null (my/git-lines root "remote"))
+        :no-remote
+      (let ((set (make-hash-table :test #'equal)))
+        (dolist (h (my/git-lines root "rev-list" tip "--not" "--remotes"))
+          (puthash h t set))
+        set)))
+
+  (defun my/git-view-where (hash unpushed)
+    "Where a line from commit HASH stands: `edit' (all zeros: not committed),
+`local' (UNPUSHED is :no-remote), `unpushed' (in UNPUSHED) or `pushed'."
+    (cond ((null hash) nil)
+          ((string-match-p "\\`0+\\'" hash) 'edit)
+          ((eq unpushed :no-remote) 'local)
+          ((gethash hash unpushed) 'unpushed)
+          (t 'pushed)))
+
+  (defun my/git-view-file-wheres (file root new unpushed)
+    "FILE (from `my/git-view-parse') with where its added lines stand. NEW
+is `my/git-view-info's :new. Adds :lines, a hash table from new line
+number to (WHERE HASH SUBJECT), and :wheres on each change (and on the
+file): its distinct (WHERE HASH SUBJECT), in order."
+    (let* ((staged (equal new "index"))
+           (rev (unless (member new '("worktree" "index")) new))
+           (all (cl-mapcan (lambda (h) (copy-sequence (plist-get h :added)))
+                           (plist-get file :hunks)))
+           (blame (and all (not staged)
+                       (member (plist-get file :status) '("M" "A" "R"))
+                       (my/git-view-blame root rev (plist-get file :new) all)))
+           (table (make-hash-table))
+           (file-wheres nil))
+      (dolist (n all)
+        (puthash n (cond (staged (list 'staged nil nil))
+                         ((and blame (gethash n blame))
+                          (let ((b (gethash n blame)))
+                            (list (my/git-view-where (car b) unpushed) (car b) (cdr b))))
+                         (t (list nil nil nil)))
+                 table))
+      (cl-flet ((distinct (lines)
+                  (let (seen)
+                    (dolist (n lines)
+                      (let ((w (gethash n table)))
+                        (when (and (car w) (not (member w seen)))
+                          (push w seen))))
+                    (nreverse seen))))
+        (setq file (plist-put file :lines table))
+        (setq file (plist-put file :hunks
+                              (mapcar (lambda (h)
+                                        (let ((ws (distinct (plist-get h :added))))
+                                          (dolist (w ws)
+                                            (unless (member w file-wheres) (push w file-wheres)))
+                                          (append h (list :wheres ws))))
+                                      (plist-get file :hunks))))
+        (plist-put file :wheres (nreverse file-wheres)))))
+
+  (defun my/git-view-under (string face)
+    "STRING with FACE under its own colours: a bar's background that keeps
+the labels on it coloured."
+    (let ((s (copy-sequence string)))
+      (add-face-text-property 0 (length s) face t s)
+      s))
+
+  (defun my/git-view-pill (where &optional detail)
+    "WHERE (`pushed'...) as a coloured label, with DETAIL after it."
+    (when-let ((w (assq where my/git-view-wheres)))
+      (concat (propertize (format " %s " (nth 1 w))
+                          'face `(:background ,(nth 2 w) :foreground "#111111" :weight bold)
+                          'help-echo (nth 3 w))
+              (and detail (concat " " detail)))))
+
+  (defun my/git-view-where-pills (wheres &optional with-commits)
+    "WHERES, (WHERE HASH SUBJECT)s, as labels. With WITH-COMMITS, a label
+for each commit (its hash and subject), else one per kind of WHERE."
+    (if with-commits
+        (mapconcat (lambda (w)
+                     (my/git-view-pill
+                      (car w)
+                      (and (nth 1 w) (not (eq (car w) 'edit))
+                           (propertize (format "%s %s" (substring (nth 1 w) 0 7)
+                                               (truncate-string-to-width (or (nth 2 w) "") 40 nil nil "…"))
+                                       'face 'default))))
+                   (seq-take wheres 3) "  ")
+      (mapconcat #'my/git-view-pill (delete-dups (mapcar #'car wheres)) " ")))
+
+  (defun my/git-view-status (status)
+    "A file's STATUS letter, coloured as VS Code does."
+    (propertize (format " %s " status)
+                'face `(:foreground ,(pcase status ("A" "#73c991") ("D" "#f2545b")
+                                       ("R" "#4a9eff") ("B" "#8b95a7") (_ "#e2c08d"))
+                                    :weight bold)
+                'help-echo (pcase status ("A" "added") ("D" "deleted") ("R" "renamed")
+                             ("B" "binary") (_ "changed"))))
+
+  (defun my/git-view-path (file)
+    "FILE's path, old → new when it was renamed."
+    (if (equal (plist-get file :status) "R")
+        (format "%s → %s" (plist-get file :old) (plist-get file :new))
+      (plist-get file :new)))
+
+  (defun my/git-view-counts (plus minus)
+    "+PLUS −MINUS, in green and red."
+    (concat (propertize (format "+%d" plus) 'face '(:foreground "#73c991" :weight bold))
+            " "
+            (propertize (format "−%d" minus) 'face '(:foreground "#f2545b" :weight bold))))
+
+  (defun my/git-view-button (label help fn &optional header)
+    "LABEL as a button that runs FN (no arguments) on a click."
+    (my/merge-button label '(:background "#3a4150" :foreground "#e6e9ef") help
+                     (lambda (_event) (interactive "e") (funcall fn))
+                     header))
+
+  (defun my/git-view-rev-label (root rev)
+    "Commit REV in words: the branch on it (origin/develop) and its short
+hash, or its short hash and subject."
+    (let* ((names (seq-remove (lambda (n) (string-suffix-p "/HEAD" n))
+                              (my/git-lines root "for-each-ref" "--points-at" rev
+                                            "--format=%(refname:short)"
+                                            "refs/remotes" "refs/heads")))
+           (short (car (my/git-lines root "rev-parse" "--short" rev))))
+      (if names
+          (format "%s @ %s" (car names) short)
+        (format "%s %s" short
+                (truncate-string-to-width
+                 (or (car (my/git-lines root "log" "-1" "--format=%s" rev)) "") 40 nil nil "…")))))
+
+  (defun my/git-view-summary (info root files unpushed)
+    "The summary on top of a git view: what is compared, its commits, its files."
+    (let* ((name (or (plist-get info :name) "diff"))
+           (new (or (plist-get info :new) "worktree"))
+           (base (plist-get info :base))
+           (branch (or (car (my/git-lines root "branch" "--show-current")) "detached"))
+           (commits (and (plist-get info :range)
+                         (my/git-lines root "log" "-30" "--format=%H%x1f%h%x1f%s%x1f%cr"
+                                       (plist-get info :range))))
+           (plus (apply #'+ 0 (mapcar (lambda (f) (plist-get f :plus)) files)))
+           (minus (apply #'+ 0 (mapcar (lambda (f) (plist-get f :minus)) files)))
+           (width (min 60 (apply #'max 10 (mapcar (lambda (f) (length (my/git-view-path f))) files))))
+           (dim '(:foreground "#8b95a7")))
+      (concat
+       "\n"
+       (propertize (format "  git %s" name) 'face '(:weight bold :height 1.3))
+       (propertize (format "   %s · %s\n\n" (file-name-nondirectory (directory-file-name root)) branch)
+                   'face dim)
+       (when base
+         (concat (propertize "  before  " 'face dim)
+                 (propertize (my/git-view-rev-label root base) 'face 'bold)
+                 (if (equal (my/git-lines root "branch" "-r" "--contains" base) nil)
+                     (propertize "  (not on GitHub)" 'face dim)
+                   (propertize "  (on GitHub)" 'face dim))
+                 "\n"
+                 (propertize "  after   " 'face dim)
+                 (propertize (pcase new
+                               ("worktree" "your files now, with the edits not committed yet")
+                               ("index" "what's staged: what the next commit will hold")
+                               (_ (my/git-view-rev-label root new)))
+                             'face 'bold)
+                 "\n\n"))
+       (when commits
+         (concat
+          (propertize (format "  %d commit%s\n" (length commits) (if (cdr commits) "s" ""))
+                      'face 'bold)
+          (mapconcat (lambda (line)
+                       (pcase-let ((`(,hash ,short ,subject ,ago) (split-string line "\x1f")))
+                         (format "    %s  %s  %s %s\n"
+                                 (my/git-view-pill (if (eq unpushed :no-remote) 'local
+                                                     (if (and (hash-table-p unpushed) (gethash hash unpushed))
+                                                         'unpushed 'pushed)))
+                                 (propertize short 'face '(:foreground "#e2c08d"))
+                                 subject (propertize (format "(%s)" ago) 'face dim))))
+                     commits "")
+          "\n"))
+       (propertize (format "  %d file%s  " (length files) (if (cdr files) "s" "")) 'face 'bold)
+       (my/git-view-counts plus minus) "\n"
+       (mapconcat
+        (lambda (f)
+          (let ((beg (plist-get f :beg)))
+            (concat "   " (my/git-view-status (plist-get f :status)) " "
+                    (propertize (truncate-string-to-width (my/git-view-path f) width nil ?\s "…")
+                                'mouse-face 'highlight 'pointer 'hand
+                                'help-echo "Go to this file"
+                                'keymap (let ((map (make-sparse-keymap)))
+                                          (define-key map [mouse-1]
+                                                      (lambda () (interactive) (goto-char beg) (recenter 0)))
+                                          map))
+                    "  " (my/git-view-counts (plist-get f :plus) (plist-get f :minus))
+                    "   " (my/git-view-where-pills (plist-get f :wheres))
+                    "\n")))
+        files "")
+       "\n"
+       (propertize "  marks  " 'face dim)
+       (mapconcat (lambda (w) (concat (propertize "▌" 'face `(:foreground ,(nth 2 w)))
+                                      (propertize (nth 1 w) 'face dim)))
+                  (seq-remove (lambda (w) (eq (car w) 'local)) my/git-view-wheres) "   ")
+       (propertize "   (left of each added line)\n" 'face dim)
+       (propertize "  keys   TAB / S-TAB next / previous change · } / { file · RET open the line in your file\n         s side by side (this file, before | after) · r raw diff · q close\n"
+                   'face dim)
+       "\n")))
+
+  (defun my/git-view-file-bar (file)
+    "The bar over FILE, from `my/git-view-files'."
+    (concat
+     "\n"
+     (my/git-view-under
+      (concat " ▾" (my/git-view-status (plist-get file :status))
+              (propertize (my/git-view-path file) 'face '(:weight bold :foreground "#ffffff"))
+              "   " (my/git-view-counts (plist-get file :plus) (plist-get file :minus))
+              "   " (my/git-view-where-pills (plist-get file :wheres))
+              "    "
+              (my/git-view-button "↗ Open" "Open this file"
+                                  (lambda () (my/git-view-visit file nil)))
+              " "
+              (my/git-view-button "⇄ Side by side" "This file before | after, side by side (s)"
+                                  (lambda () (my/git-view-side-by-side file)))
+              "\n")
+      'my/git-view-file-bar)))
+
+  (defun my/git-view-hunk-bar (file hunk i n)
+    "The bar over HUNK, the Ith of FILE's N changes."
+    (let* ((start (plist-get hunk :new-start))
+           (len (plist-get hunk :new-len))
+           (added (plist-get hunk :added)))
+      (my/git-view-under
+       (concat
+        (format "  ⋯ change %d of %d · " i n)
+        (cond ((zerop len) (format "lines removed after line %d" start))
+              ((= len 1) (format "line %d" start))
+              (t (format "lines %d–%d" start (+ start len -1))))
+        (let ((func (plist-get hunk :func)))
+          (if (string-empty-p func) "" (format " · in %s" (truncate-string-to-width func 50 nil nil "…"))))
+        (format " · +%d −%d   " (plist-get hunk :plus) (plist-get hunk :minus))
+        (if added (my/git-view-where-pills (plist-get hunk :wheres) t) "")
+        "   "
+        (my/git-view-button "↗ Open" "Open your file at this change"
+                            (lambda () (my/git-view-visit file (or (car added) start)))))
+       'my/git-view-hunk-bar)))
+
+  (defun my/git-view-gutter (file hunk digits)
+    "Line numbers (before, after) and marks left of HUNK's lines."
+    (save-excursion
+      (goto-char (plist-get hunk :end))
+      (forward-line 1)
+      (let ((old (plist-get hunk :old-start))
+            (new (plist-get hunk :new-start))
+            (lines (plist-get file :lines))
+            (fmt (format "%%%ds %%%ds" digits digits)))
+        (while (and (not (eobp)) (not (looking-at "@@ \\|diff --git ")))
+          (let* ((c (char-after))
+                 (text (pcase c
+                         (?+ (prog1 (format fmt "" new) (cl-incf new)))
+                         (?- (prog1 (format fmt old "") (cl-incf old)))
+                         (?\\ (format fmt "" ""))
+                         (_ (prog1 (format fmt old new) (cl-incf old) (cl-incf new)))))
+                 (where (and (eq c ?+) (car (gethash (1- new) lines))))
+                 (colour (nth 2 (assq where my/git-view-wheres)))
+                 (ov (make-overlay (point) (point))))
+            (overlay-put ov 'before-string
+                         (propertize " " 'display
+                                     `((margin left-margin)
+                                       ,(concat (propertize text 'face
+                                                            (pcase c
+                                                              (?+ '(:inherit line-number :foreground "#8fdca5"))
+                                                              (?- '(:inherit line-number :foreground "#f09a9f"))
+                                                              (_ 'line-number)))
+                                                (if colour (propertize "▌" 'face `(:foreground ,colour)) " ")))))
+            (push ov my/git-view-overlays))
+          (forward-line 1)))))
+
+  (defun my/git-view-faces ()
+    "This diff's colours, like VS Code's dark theme: green behind added
+lines, red behind removed, brighter on the words that changed."
+    (dolist (r '((diff-added :background "#1d3a28" :extend t)
+                 (diff-removed :background "#3f1d22" :extend t)
+                 (diff-indicator-added :foreground "#4ec36a" :weight bold)
+                 (diff-indicator-removed :foreground "#f2545b" :weight bold)
+                 (diff-refine-added :background "#2c6e3f" :foreground "#f0fff0")
+                 (diff-refine-removed :background "#7d2a32" :foreground "#ffecec")))
+      (face-remap-add-relative (car r) (cdr r))))
+
+  (defun my/git-view-dress ()
+    "Dress this git view's diff like VS Code's: see the notes above
+`my/git-view-wheres'."
+    (mapc #'delete-overlay my/git-view-overlays)
+    (setq my/git-view-overlays nil)
+    (setq-local diff-refine 'font-lock)
+    (unless my/git-view-files       ; once: blame isn't free
+      (let* ((info my/git-view-info)
+             (root default-directory)
+             (new (or (plist-get info :new) "worktree"))
+             (unpushed (unless (equal new "index")
+                         (my/git-view-unpushed
+                          root (if (member new '("worktree" "index")) "HEAD" new)))))
+        (setq-local my/git-view-unpushed unpushed)
+        (setq my/git-view-files
+              (mapcar (lambda (f) (my/git-view-file-wheres f root new unpushed))
+                      (my/git-view-parse)))))
+    (when my/git-view-files
+      (my/git-view-faces)
+      (let* ((files my/git-view-files)
+             (last-line (save-excursion (goto-char (point-max))
+                                        (line-number-at-pos)))
+             (digits (max 3 (length (number-to-string last-line))))
+             (first (plist-get (car files) :beg))
+             (top (make-overlay (point-min) first)))
+        ;; Over view.sh's # lines; before the first file when there are none.
+        (overlay-put top (if (> first (point-min)) 'display 'before-string)
+                     (my/git-view-under (my/git-view-summary my/git-view-info default-directory files
+                                                             my/git-view-unpushed)
+                                        'my/git-view-summary))
+        (push top my/git-view-overlays)
+        (dolist (f files)
+          (let ((ov (make-overlay (plist-get f :beg) (plist-get f :head-end)))
+                (hunks (plist-get f :hunks)))
+            (overlay-put ov 'display (my/git-view-file-bar f))
+            (push ov my/git-view-overlays)
+            (cl-loop for h in hunks for i from 1 do
+                     (let ((hov (make-overlay (plist-get h :beg) (plist-get h :end))))
+                       (overlay-put hov 'display (my/git-view-hunk-bar f h i (length hunks)))
+                       (push hov my/git-view-overlays))
+                     (my/git-view-gutter f h digits))))
+        (setq left-margin-width (+ 2 (* 2 digits)))
+        (setq header-line-format
+              (list " "
+                    (propertize (format "git %s" (or (plist-get my/git-view-info :name) "diff"))
+                                'face 'bold)
+                    (format " │ %d file%s " (length files) (if (cdr files) "s" ""))
+                    (my/git-view-button "◀ file" "Previous file ({)"
+                                        (lambda () (diff-file-prev)) 'header)
+                    " "
+                    (my/git-view-button "file ▶" "Next file (})"
+                                        (lambda () (diff-file-next)) 'header)
+                    " "
+                    (my/git-view-button "◀ change" "Previous change (S-TAB)"
+                                        (lambda () (diff-hunk-prev)) 'header)
+                    " "
+                    (my/git-view-button "change ▶" "Next change (TAB)"
+                                        (lambda () (diff-hunk-next)) 'header)
+                    " │ "
+                    (my/git-view-button "r raw" "The raw diff, and back (r)"
+                                        #'my/git-view-toggle-raw 'header)
+                    " "
+                    (my/git-view-button "✕ close" "Close this view (q)"
+                                        #'my/git-view-quit 'header)))
+        (dolist (w (get-buffer-window-list nil nil t))
+          (set-window-buffer w (current-buffer))))))  ; the margin shows
+
+  (defun my/git-view-toggle-raw ()
+    "Show the git view's raw diff, or dress it again."
+    (interactive)
+    (setq my/git-view-raw (not my/git-view-raw))
+    (if (not my/git-view-raw)
+        (my/git-view-dress)
+      (mapc #'delete-overlay my/git-view-overlays)
+      (setq my/git-view-overlays nil
+            left-margin-width 0
+            header-line-format nil)
+      (dolist (w (get-buffer-window-list nil nil t))
+        (set-window-buffer w (current-buffer)))))
+
+  (defun my/git-view-file-at-point ()
+    "The file (from `my/git-view-files') the cursor is in, else the first."
+    (or (car (last (seq-filter (lambda (f) (<= (plist-get f :beg) (point)))
+                               my/git-view-files)))
+        (car my/git-view-files)
+        (user-error "No file in this view")))
+
+  (defun my/git-view-visit (file line)
+    "Open FILE's path in your files, at LINE if given, beside the view."
+    (let ((path (expand-file-name (plist-get file :new) default-directory)))
+      (unless (file-exists-p path)
+        (user-error "%s isn't in your files now" (plist-get file :new)))
+      (find-file-other-window path)
+      (when line
+        (goto-char (point-min))
+        (forward-line (1- line)))))
+
+  (defun my/git-view-rev-buffer (root rev path label)
+    "A read-only buffer of PATH as it is in REV (\"\" for the staged copy,
+nil for none: empty), named with LABEL; empty if PATH isn't there."
+    (let ((buf (generate-new-buffer (format "%s · %s" (file-name-nondirectory path) label))))
+      (with-current-buffer buf
+        (when rev
+          (let ((default-directory (file-name-as-directory root)))
+            (process-file "git" nil '(t nil) nil "show" (format "%s:%s" rev path))))
+        (let ((buffer-file-name (expand-file-name path root)))
+          (ignore-errors (set-auto-mode)))
+        (goto-char (point-min))
+        (set-buffer-modified-p nil)
+        (setq buffer-read-only t))
+      buf))
+
+  (defun my/git-view-side-by-side (&optional file)
+    "FILE (the one at the cursor) before | after, side by side in Ediff.
+q in Ediff's control panel comes back here."
+    (interactive)
+    (let* ((file (or file (my/git-view-file-at-point)))
+           (info my/git-view-info)
+           (root default-directory)
+           (base (or (plist-get info :base) "HEAD"))
+           (new (or (plist-get info :new) "worktree"))
+           (status (plist-get file :status))
+           (before (my/git-view-rev-buffer root (unless (equal status "A") base)
+                                           (plist-get file :old)
+                                           (format "before (%s)" (my/git-view-rev-label root base))))
+           (after (cond ((equal status "D")
+                         (my/git-view-rev-buffer root nil (plist-get file :new) "after: deleted"))
+                        ((equal new "worktree")
+                         (find-file-noselect (expand-file-name (plist-get file :new) root)))
+                        ((equal new "index")
+                         (my/git-view-rev-buffer root "" (plist-get file :new) "after (staged)"))
+                        (t (my/git-view-rev-buffer root new (plist-get file :new)
+                                                   (format "after (%s)" (my/git-view-rev-label root new))))))
+           (temp (seq-filter (lambda (b) (not (buffer-file-name b))) (list before after))))
+      (when (equal status "B") (user-error "A binary file: nothing to show side by side"))
+      (require 'ediff)
+      (let ((ediff-split-window-function #'split-window-horizontally)
+            (ediff-window-setup-function #'ediff-setup-windows-plain))
+        (ediff-buffers before after
+                       (list (lambda ()
+                               (add-hook 'ediff-quit-hook
+                                         (lambda () (mapc #'kill-buffer (seq-filter #'buffer-live-p temp)))
+                                         t t)))))))
 
   ;; ---- Startup layout -----------------------------------------------------
   ;; When Emacs starts without files, and in each new emacsclient window
@@ -2508,7 +3142,10 @@ or close this window (what right-click on a mode line did before)."
   ;;   n / p   next / previous conflict     a / b   take yours / theirs
   ;;   +       keep both                     ?       all the keys
   ;;   q       done (y to confirm): saves the result, stages it when no
-  ;;           conflict is left, and puts the IDE back as it was
+  ;;           conflict is left, closes the merge's window, and puts the
+  ;;           file back in the IDE's editor
+  ;; It opens in a window of its own, with an analysis of the merge on the
+  ;; left: see "a 3-way merge in a window of its own".
   ;; Not in a conflicted file: it asks which one (git's list of conflicts).
   ;; SPC a i M asks Claude to resolve the file's conflicts instead, and shows
   ;; its pane: it explains each choice, you check the diff.
@@ -2549,19 +3186,33 @@ or close this window (what right-click on a mode line did before)."
         (magit-ediff-resolve-all (file-relative-name file (magit-toplevel))))))
 
   (defun my/ide-merge-done ()
-    "After SPC a i m's merge: the file back in the editor, and magit's
-FILE.ORIG backup gone once no conflict is left."
-    (when-let ((file (frame-parameter nil 'my/ide-merging)))
-      (set-frame-parameter nil 'my/ide-merging nil)
-      (let ((orig (concat file ".ORIG")))
-        (when (and (file-exists-p orig)
-                   (not (with-temp-buffer
-                          (insert-file-contents file)
-                          (re-search-forward "^<<<<<<< " nil t))))
-          (delete-file orig)))
-      (when-let ((win (my/ide-role-window 'editor)))
-        (set-window-buffer win (find-file-noselect file))
-        (select-window win))))
+    "After a 3-way merge: magit's FILE.ORIG backup gone once no conflict is
+left, the merge's own window closed (`my/merge-in-frame'), and after
+SPC a i m the file back in the editor."
+    (let* ((frame (selected-frame))
+           (origin (frame-parameter frame 'my/merge-origin))
+           (home (if (frame-live-p origin) origin frame))
+           (file (frame-parameter frame 'my/ide-merging)))
+      (when file
+        (set-frame-parameter frame 'my/ide-merging nil)
+        (let ((orig (concat file ".ORIG")))
+          (when (and (file-exists-p orig)
+                     (not (with-temp-buffer
+                            (insert-file-contents file)
+                            (re-search-forward "^<<<<<<< " nil t))))
+            (delete-file orig))))
+      (when (frame-live-p origin)
+        ;; Once Ediff is done with it.
+        (run-at-time 0 nil (lambda ()
+                             (when (frame-live-p frame) (delete-frame frame))
+                             (when (frame-live-p origin) (select-frame-set-input-focus origin)))))
+      (when file
+        (cl-flet ((show ()
+                    (when-let ((win (my/ide-role-window 'editor)))
+                      (set-window-buffer win (find-file-noselect file))
+                      (select-window win))))
+          (if (eq home frame) (show)
+            (with-selected-frame home (show)))))))
   (with-eval-after-load 'magit-ediff
     (add-hook 'magit-ediff-quit-hook #'my/ide-merge-done t))
 
@@ -2677,12 +3328,33 @@ FILE, and COMMIT (from `my/merge-file-commit'): who changed FILE last, when."
         (setq my/merge-control control
               header-line-format format))))
 
+  (defvar smerge-ediff-buf)
+
+  (defun my/merge-file ()
+    "In a merge's control buffer: the file being merged, or nil if not
+known (yet). magit's \"resolve all\" (SPC a i m) merges into the file's
+own buffer; smerge's (magit's e, \"resolve rest\") into a buffer of its
+own, and it notes the file's buffer only once the merge has started."
+    (cond ((and (buffer-live-p ediff-buffer-C) (buffer-file-name ediff-buffer-C)))
+          ((and (boundp 'smerge-ediff-buf) (buffer-live-p smerge-ediff-buf))
+           (buffer-file-name smerge-ediff-buf))))
+
+  (defun my/merge-file-or-later (fn)
+    "`my/merge-file'. Not known yet: nil, and FN runs again in this control
+buffer just after the merge has started, once it is."
+    (or (my/merge-file)
+        (let ((control (current-buffer)))
+          (run-at-time 0 nil (lambda ()
+                               (when (and (buffer-live-p control)
+                                          (with-current-buffer control (my/merge-file)))
+                                 (with-current-buffer control (funcall fn)))))
+          nil)))
+
   (defun my/merge-labels ()
     "In a 3-way merge of a file git is merging: a label on each pane.
 Runs in Ediff's control buffer when the merge starts."
     (when-let* ((_ ediff-merge-job)
-                (file (and (buffer-live-p ediff-buffer-C)
-                           (buffer-file-name ediff-buffer-C)))
+                (file (my/merge-file-or-later #'my/merge-labels))
                 (root (my/git-root (file-name-directory file)))
                 (sides (my/merge-sides root)))
       (let* ((rel (file-relative-name file root))
@@ -2759,7 +3431,7 @@ buffer now)."
 markers around each conflict in the result. Runs in Ediff's control buffer."
     (when (and ediff-merge-job
                (not (my/merge-pattern-ok-p ediff-combination-pattern)))
-      (let* ((file (and (buffer-live-p ediff-buffer-C) (buffer-file-name ediff-buffer-C)))
+      (let* ((file (my/merge-file))
              (root (and file (my/git-root (file-name-directory file))))
              (sides (and root (my/merge-sides root))))
         (setq-local ediff-combination-pattern
@@ -2774,6 +3446,407 @@ markers around each conflict in the result. Runs in Ediff's control buffer."
             (ediff-combine-diffs (1+ n) 'batch))))))
   ;; Before the labels, so RESULT's count of conflicts sees the markers.
   (add-hook 'ediff-startup-hook #'my/merge-fix-markers -50)
+
+  ;; ---- ide-mode: a 3-way merge in a window of its own -------------------------
+  ;; Every 3-way merge of a file git is merging (SPC a i m, or e / m / M in
+  ;; magit) opens in a new window (frame), maximized, with an analysis down
+  ;; the left (i in the control panel hides / shows it):
+  ;;   WHAT'S HAPPENING  what is coming into what, where the two split, which
+  ;;                     files conflict and which merged cleanly
+  ;;   A · CURRENT / B · INCOMING  each side: its branch on GitHub (ahead /
+  ;;                     behind), its commits since the split, each one
+  ;;                     ✓ on GitHub or ↑ not pushed, ◆ on the ones that
+  ;;                     changed this file
+  ;;   THIS FILE         what each side did to it, how many differences are
+  ;;                     real conflicts (you choose) and how many one side
+  ;;                     made alone (already taken)
+  ;;   WATCH OUT         GitHub ahead of you, incoming commits only on this
+  ;;                     computer, an old fetch...
+  ;;   WHEN YOU'RE DONE  what q does, what's left, what git push will send
+  ;; Its top line follows the merge: conflicts left, which difference.
+  ;; When the merge ends (q), its window closes and you're back where you were.
+  (defvar my/merge-new-frame t
+    "Non-nil: 3-way merges open in a window (frame) of their own.")
+
+  (defun my/merge-in-frame (fn &rest args)
+    "Around magit's 3-way merge commands: FN with ARGS, in a new window."
+    (let* ((origin (selected-frame))
+           (dir default-directory)
+           (frame (and my/merge-new-frame (not noninteractive)
+                       (not (frame-parameter origin 'my/merge-origin))
+                       (my/view-frame (format "Merge: %s" (if (stringp (car args)) (car args) "conflicts"))
+                                      `(my/merge-origin . ,origin)))))
+      (if (not frame)
+          (apply fn args)
+        ;; SPC a i m's note of the file goes along, for `my/ide-merge-done'.
+        (set-frame-parameter frame 'my/ide-merging (frame-parameter origin 'my/ide-merging))
+        (set-frame-parameter origin 'my/ide-merging nil)
+        (select-frame-set-input-focus frame)
+        (condition-case err
+            (with-temp-buffer
+              (setq default-directory dir)
+              (apply fn args))
+          ((debug error)
+           (when (frame-live-p frame) (delete-frame frame))
+           (select-frame-set-input-focus origin)
+           (signal (car err) (cdr err)))))))
+  (with-eval-after-load 'magit-ediff
+    (advice-add 'magit-ediff-resolve-all :around #'my/merge-in-frame)
+    (advice-add 'magit-ediff-resolve-rest :around #'my/merge-in-frame))
+
+  (defvar-local my/merge-analysis-control nil
+    "In a merge's analysis: the merge's Ediff control buffer.")
+
+  (defface my/merge-analysis-head '((t :weight bold :foreground "#e6e9ef" :height 1.05))
+    "A section's title in a merge's analysis.")
+
+  (defun my/merge-diff-counts ()
+    "In a merge's control buffer: (ALL CONFLICTS YOURS-ONLY THEIRS-ONLY),
+its differences: all, both sides changed, only yours, only theirs."
+    (let ((c 0) (a 0) (b 0))
+      (dotimes (n ediff-number-of-differences)
+        (pcase (ediff-get-state-of-merge n)
+          ("combined" (cl-incf c))
+          ((or "default-A" "prefer-A") (cl-incf a))
+          ((or "default-B" "prefer-B") (cl-incf b))))
+      (list ediff-number-of-differences c a b)))
+
+  (defun my/merge-commits (root range file unpushed &optional limit)
+    "The commits in RANGE, newest first, at most LIMIT (12), as plists:
+:hash :short :author :ago :subject, :where (`pushed', `unpushed' or
+`local', see `my/git-view-where' with UNPUSHED) and :touches (it changed FILE)."
+    (let ((touching (my/git-lines root "rev-list" range "--" file)))
+      (mapcar (lambda (line)
+                (pcase-let ((`(,hash ,short ,author ,ago ,subject) (split-string line "\x1f")))
+                  (list :hash hash :short short :author author :ago ago :subject subject
+                        :where (my/git-view-where hash unpushed)
+                        :touches (and (member hash touching) t))))
+              (my/git-lines root "log" (format "-%d" (or limit 12))
+                            "--format=%H%x1f%h%x1f%an%x1f%ar%x1f%s" range))))
+
+  (defun my/merge-count (root &rest args)
+    "git rev-list --count ARGS, as a number (0 when it fails)."
+    (string-to-number (or (car (apply #'my/git-lines root "rev-list" "--count" args)) "0")))
+
+  (defun my/merge-numstat (root from to file)
+    "(PLUS MINUS): lines FILE gained and lost from commit FROM to TO."
+    (let ((line (car (my/git-lines root "diff" "--numstat" from to "--" file))))
+      (if (and line (string-match "\\`\\([0-9]+\\)\t\\([0-9]+\\)" line))
+          (list (string-to-number (match-string 1 line)) (string-to-number (match-string 2 line)))
+        (list 0 0))))
+
+  (defun my/merge-github-line (root branch tip no-remote)
+    "Where BRANCH (its commit TIP) stands on GitHub, as one line of text."
+    (let* ((upstream (and branch
+                          (car (my/git-lines root "rev-parse" "--abbrev-ref" "--symbolic-full-name"
+                                             (concat branch "@{upstream}")))))
+           (counts (and upstream
+                        (split-string (or (car (my/git-lines root "rev-list" "--left-right" "--count"
+                                                             (format "%s...%s" tip upstream)))
+                                          "0\t0"))))
+           (ahead (string-to-number (or (car counts) "0")))
+           (behind (string-to-number (or (cadr counts) "0")))
+           (holders (and (not upstream) (not no-remote)
+                         (my/git-lines root "branch" "-r" "--contains" tip))))
+      (cond (no-remote "   This repo has no remote: nothing is on GitHub.\n")
+            (upstream
+             (concat (format "   On GitHub as %s: " upstream)
+                     (if (and (zerop ahead) (zerop behind))
+                         "the same (as of the last fetch).\n"
+                       (concat (if (> ahead 0)
+                                   (propertize (format "%d ahead (not pushed)" ahead)
+                                               'face '(:foreground "#4a9eff" :weight bold))
+                                 "0 ahead")
+                               ", "
+                               (if (> behind 0)
+                                   (propertize (format "%d behind" behind)
+                                               'face '(:foreground "#e2c08d" :weight bold))
+                                 "0 behind")
+                               ".\n"))))
+            (holders (format "   On GitHub: in %s.\n"
+                             (string-join (seq-take (mapcar #'string-trim holders) 3) ", ")))
+            (t (propertize "   Not on GitHub: only this computer has it.\n"
+                           'face '(:foreground "#e2c08d" :weight bold))))))
+
+  (defun my/merge-analysis-commit-lines (commits total)
+    "COMMITS (from `my/merge-commits') one per line, of TOTAL."
+    (concat
+     (mapconcat
+      (lambda (c)
+        (concat "    " (my/git-view-pill (plist-get c :where)) " "
+                (propertize (plist-get c :short) 'face '(:foreground "#e2c08d")
+                            'help-echo (format "%s\n%s, %s" (plist-get c :subject)
+                                               (plist-get c :author) (plist-get c :ago)))
+                " " (truncate-string-to-width (plist-get c :subject) 38 nil nil "…")
+                (propertize (format "  %s" (plist-get c :ago)) 'face '(:foreground "#8b95a7"))
+                (if (plist-get c :touches)
+                    (propertize "  ◆ this file" 'face '(:foreground "#4fc1b0" :weight bold)
+                                'help-echo "This commit changed the file you're merging")
+                  "")
+                "\n"))
+      commits "")
+     (if (> total (length commits))
+         (propertize (format "    … and %d more\n" (- total (length commits))) 'face '(:foreground "#8b95a7"))
+       "")))
+
+  (defun my/merge-where-counts (commits)
+    "How many of COMMITS are pushed and not, in words."
+    (let ((up (cl-count-if (lambda (c) (memq (plist-get c :where) '(unpushed local))) commits))
+          (on (cl-count 'pushed commits :key (lambda (c) (plist-get c :where)))))
+      (cond ((null commits) "")
+            ((zerop up) " · all on GitHub")
+            ((zerop on) (if (eq (plist-get (car commits) :where) 'local)
+                            " · no remote" " · none on GitHub"))
+            (t (format " · %d not pushed, %d on GitHub" up on)))))
+
+  (defun my/merge-analysis-text (root rel sides counts)
+    "The analysis of the merge of REL in ROOT. SIDES: `my/merge-sides'.
+COUNTS: `my/merge-diff-counts'."
+    (let* ((op (plist-get sides :op))
+           (ours (plist-get sides :ours)) (theirs (plist-get sides :theirs))
+           (base (plist-get sides :base))
+           (a (plist-get sides :ours-name)) (b (plist-get sides :theirs-name))
+           (dim '(:foreground "#8b95a7"))
+           (warn '(:foreground "#e2c08d" :weight bold))
+           (gitdir (car (my/git-lines root "rev-parse" "--absolute-git-dir")))
+           (fetch (and gitdir (expand-file-name "FETCH_HEAD" gitdir)))
+           (fetched (and fetch (file-exists-p fetch)
+                         (float-time (time-since (file-attribute-modification-time
+                                                  (file-attributes fetch))))))
+           (no-remote (null (my/git-lines root "remote")))
+           (unpushed-a (my/git-view-unpushed root ours))
+           (unpushed-b (my/git-view-unpushed root theirs))
+           (merge (equal op "merge"))
+           (range-a (and base (format "%s..%s" base ours)))
+           (range-b (if (and merge base) (format "%s..%s" base theirs) (format "%s^!" theirs)))
+           (n-a (if range-a (my/merge-count root range-a) 0))
+           (n-b (my/merge-count root range-b))
+           (commits-a (and range-a merge (my/merge-commits root range-a rel unpushed-a)))
+           (commits-b (my/merge-commits root range-b rel unpushed-b))
+           (upstream (car (my/git-lines root "rev-parse" "--abbrev-ref"
+                                        "--symbolic-full-name" "@{upstream}")))
+           (ahead-behind (and upstream
+                              (split-string (or (car (my/git-lines root "rev-list" "--left-right" "--count"
+                                                                   "HEAD...@{upstream}"))
+                                                "0\t0"))))
+           (ahead (string-to-number (or (car ahead-behind) "0")))
+           (behind (string-to-number (or (cadr ahead-behind) "0")))
+           (b-remotes (seq-remove (lambda (n) (string-suffix-p "/HEAD" n))
+                                  (my/git-lines root "for-each-ref" "--points-at" theirs
+                                                "--format=%(refname:short)" "refs/remotes")))
+           (b-unpushed (if no-remote 0 (my/merge-count root range-b "--not" "--remotes")))
+           (conflicted (my/ide-conflicted-files root))
+           (clean (seq-difference (my/git-lines root "diff" "--cached" "--name-only") conflicted))
+           (stat-a (if base (my/merge-numstat root base ours rel) '(0 0)))
+           (stat-b (if base (my/merge-numstat root base theirs rel) '(0 0)))
+           (touch-a (if range-a (my/merge-count root range-a "--" rel) 0))
+           (touch-b (my/merge-count root range-b "--" rel))
+           (send (and merge (if upstream
+                                (my/merge-count root ours theirs "--not" "@{upstream}")
+                              (my/merge-count root ours theirs "--not" "--remotes"))))
+           (warnings nil))
+      (cl-flet ((head (&rest parts)
+                  (concat "\n "
+                          (mapconcat (lambda (p) (if (get-text-property 0 'face p) p
+                                                   (propertize p 'face 'my/merge-analysis-head)))
+                                     parts "")
+                          "\n"))
+                (tag (s face) (my/merge-tag s face))
+                (plural (n s) (format "%d %s%s" n s (if (= n 1) "" "s"))))
+        (when (and upstream (> behind 0))
+          (push (format "GitHub has %s on %s that you don't have yet (as of the last fetch). After this merge, git pull brings them in and may conflict again."
+                        (plural behind "commit") upstream)
+                warnings))
+        (when (> b-unpushed 0)
+          (push (format "%s of %s's commits %s on GitHub: only this computer has %s. Pushing %s after the merge publishes %s too."
+                        (if (= b-unpushed n-b) (if (= n-b 1) "The one" (format "All %d" n-b))
+                          (format "%d" b-unpushed))
+                        b (if (= b-unpushed 1) "isn't" "aren't")
+                        (if (= b-unpushed 1) "it" "them") a (if (= b-unpushed 1) "it" "them"))
+                warnings))
+        (when (and fetched (> fetched (* 3 86400)) (not no-remote))
+          (push (format "Last git fetch was %d days ago: what's \"on GitHub\" here may be out of date. Run git fetch for a fresh look."
+                        (floor fetched 86400))
+                warnings))
+        (when (and merge (> (nth 1 counts) 0) (zerop touch-a))
+          (push "Your side never changed this file since the split, yet it conflicts: a rename or a change made on both sides by a cherry-pick? Check the history (git log --merge)." warnings))
+        (concat
+         (propertize (format " ◆ 3-WAY MERGE  %s \n" rel)
+                     'face '(:background "#4fc1b0" :foreground "#111111" :weight bold :extend t))
+         (head "WHAT'S HAPPENING")
+         (pcase op
+           ("merge"
+            (concat "   git merge: bringing " (tag "B" 'my/merge-theirs) " " (propertize b 'face 'bold)
+                    (if b-remotes (propertize (format " (= %s)" (string-join b-remotes ", ")) 'face dim) "")
+                    "\n   into " (tag "A" 'my/merge-yours) " " (propertize a 'face 'bold) ", the branch you're on.\n"
+                    (format "   They split at %s %s\n" (tag "BASE" 'my/merge-base)
+                            (if base (my/git-view-rev-label root base) "(no common commit)"))
+                    (format "   Since then: %s on %s, %s on %s.\n" (plural n-a "commit") a (plural n-b "commit") b)))
+           ("cherry-pick"
+            (concat "   git cherry-pick: copying commit " (tag "B" 'my/merge-theirs) " "
+                    (my/git-view-rev-label root theirs) "\n   onto " (tag "A" 'my/merge-yours) " "
+                    (propertize a 'face 'bold) ", the branch you're on.\n"))
+           (_
+            (concat "   git revert: undoing commit " (tag "B" 'my/merge-theirs) " "
+                    (my/git-view-rev-label root theirs) "\n   on " (tag "A" 'my/merge-yours) " "
+                    (propertize a 'face 'bold) ", the branch you're on.\n")))
+         "   Git combined everything it could. Where both sides changed the same lines, it stopped: those are the conflicts you settle here.\n"
+         (format "\n   Files with conflicts: %d\n" (length conflicted))
+         (mapconcat (lambda (f)
+                      (if (equal f rel)
+                          (propertize (format "     ▶ %s  (this one)\n" f) 'face 'bold)
+                        (format "       %s\n" f)))
+                    conflicted "")
+         (if clean
+             (format "   Merged cleanly, already staged: %s\n"
+                     (if (> (length clean) 4) (plural (length clean) "file")
+                       (string-join clean ", ")))
+           "")
+
+         (head (tag "A" 'my/merge-yours) " CURRENT · yours: " a)
+         (my/merge-github-line root a ours no-remote)
+         (if merge
+             (concat (format "   %s since the split%s\n" (plural n-a "commit") (my/merge-where-counts commits-a))
+                     (my/merge-analysis-commit-lines commits-a n-a))
+           "")
+
+         (head (tag "B" 'my/merge-theirs) " INCOMING · theirs: " b)
+         (my/merge-github-line root (and (my/git-lines root "rev-parse" "--verify" "-q"
+                                                      (concat "refs/heads/" b))
+                                         b)
+                               theirs no-remote)
+         (format "   %s%s\n" (if merge (concat (plural n-b "commit") " since the split") "the commit")
+                 (my/merge-where-counts commits-b))
+         (my/merge-analysis-commit-lines commits-b n-b)
+
+         (head "THIS FILE: " rel)
+         (if base
+             (format "   Since the split: yours %s in %s · theirs %s in %s\n"
+                     (my/git-view-counts (nth 0 stat-a) (nth 1 stat-a)) (plural touch-a "commit")
+                     (my/git-view-counts (nth 0 stat-b) (nth 1 stat-b)) (plural touch-b "commit"))
+           "")
+         (format "   %s:\n" (plural (nth 0 counts) "difference"))
+         (propertize (format "     %s: both sides changed the same lines, you choose\n"
+                             (plural (nth 1 counts) "conflict"))
+                     'face (if (> (nth 1 counts) 0) warn 'default))
+         (format "     %d only yours (kept) · %d only theirs (taken)\n" (nth 2 counts) (nth 3 counts))
+         (propertize "     (the pane labels say who last changed the file on each side)\n" 'face dim)
+
+         (head "WATCH OUT")
+         (if warnings
+             (mapconcat (lambda (w) (concat (propertize "   ⚠ " 'face warn) w "\n")) (nreverse warnings) "")
+           "   ✓ Nothing unusual.\n")
+
+         (head "WHEN YOU'RE DONE")
+         "   1. Settle each conflict in RESULT: ✔ Accept incoming, ✘ Deny, ⧉ Both (or a / b / + in the control panel).\n"
+         (format "   2. q in the control panel: saves RESULT to %s, stages it once no conflict is left, and closes this window.\n" rel)
+         (let ((left (length (remove rel conflicted))))
+           (if (> left 0)
+               (format "   3. Then the other %s: SPC a i m again.\n" (plural left "conflicted file"))
+             "   3. That's the last conflicted file.\n"))
+         (pcase op
+           ("merge"
+            (concat "   4. git commit finishes the merge."
+                    (if (and send (not no-remote))
+                        (format " Then git push puts %s on %s: %s from the two sides, and the merge commit.\n"
+                                (plural (1+ send) "commit") (or upstream "GitHub")
+                                (plural send "commit"))
+                      "\n")))
+           ("cherry-pick" "   4. git cherry-pick --continue makes the commit.\n")
+           (_ "   4. git revert --continue makes the commit.\n"))
+
+         (head "KEYS (in the control panel)")
+         (propertize "   n / p next / previous · a / b take yours / theirs · + both\n   i this panel · c Claude · e explorer · L layout · ? all keys\n" 'face dim)))))
+
+  (defun my/merge-analysis-live ()
+    "The analysis' top line: the merge as it stands now."
+    (let ((control my/merge-analysis-control))
+      (if (not (buffer-live-p control))
+          " the merge is over"
+        (let ((result (buffer-local-value 'ediff-buffer-C control)))
+          (concat " " (my/merge-tag "RESULT" 'my/merge-result)
+                  (if (buffer-live-p result)
+                      (my/ml-text (with-current-buffer result (my/merge-progress)))
+                    ""))))))
+
+  (defun my/merge-analysis-window ()
+    "The window showing a merge's analysis in this frame, or nil."
+    (cl-find-if (lambda (w) (buffer-local-value 'my/merge-analysis-control (window-buffer w)))
+                (window-list nil 'nomini)))
+
+  (defun my/merge-analysis-show ()
+    "In a merge's control buffer: build its analysis and show it on the left."
+    (when-let* ((_ ediff-merge-job)
+                (file (my/merge-file))
+                (root (my/git-root (file-name-directory file)))
+                (sides (my/merge-sides root)))
+      (let* ((control (current-buffer))
+             (rel (file-relative-name file root))
+             (text (my/merge-analysis-text root rel sides (my/merge-diff-counts)))
+             (buf (get-buffer-create (format "*merge: %s*" rel))))
+        (with-current-buffer buf
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert text)
+            ;; A long line wraps under its own text, not at the left edge.
+            (goto-char (point-min))
+            (while (not (eobp))
+              (when (looking-at " *\\(?:[0-9]+\\. \\|⚠ \\|▶ \\)?")
+                (put-text-property (point) (line-end-position) 'wrap-prefix
+                                   (make-string (- (match-end 0) (point)) ?\s)))
+              (forward-line 1))
+            (goto-char (point-min)))
+          (special-mode)
+          (setq-local my/merge-analysis-control control)
+          (setq-local truncate-lines nil)
+          (visual-line-mode 1)
+          (setq header-line-format '(:eval (my/merge-analysis-live)))
+          (when (fboundp 'evil-local-set-key)
+            (evil-local-set-key 'normal "q" #'my/merge-analysis-toggle)
+            (evil-local-set-key 'normal "g" #'my/merge-analysis-refresh)))
+        (let ((win (display-buffer-in-side-window
+                    buf `((side . left) (slot . 1)
+                          (window-width . ,(max 52 (round (* 0.3 (frame-width)))))
+                          (window-parameters . ((no-delete-other-windows . t)))))))
+          (set-window-dedicated-p win t))
+        (when-let ((w (get-buffer-window control)))
+          (select-window w)))))
+
+  (defun my/merge-analysis-start ()
+    "A merge in a window of its own starts with its analysis showing.
+Runs in Ediff's control buffer when the merge starts."
+    (when (and ediff-merge-job (frame-parameter nil 'my/merge-origin)
+               (my/merge-file-or-later #'my/merge-analysis-start))
+      (condition-case err
+          (my/merge-analysis-show)
+        (error (message "The merge's analysis didn't open: %s" (error-message-string err))))))
+  (add-hook 'ediff-startup-hook #'my/merge-analysis-start 60)
+
+  (defun my/merge-analysis-toggle ()
+    "Show or hide the merge's analysis."
+    (interactive)
+    (if-let ((win (my/merge-analysis-window)))
+        (let ((control (buffer-local-value 'my/merge-analysis-control (window-buffer win))))
+          (delete-window win)
+          (when-let ((w (and (buffer-live-p control) (get-buffer-window control))))
+            (select-window w)))
+      (let ((control (window-buffer (or (my/merge-control-window)
+                                        (user-error "Not in a 3-way merge")))))
+        (with-current-buffer control (my/merge-analysis-show)))))
+
+  (defun my/merge-analysis-refresh ()
+    "Build the merge's analysis again (g in it)."
+    (interactive)
+    (let ((control my/merge-analysis-control))
+      (unless (buffer-live-p control) (user-error "The merge is over"))
+      (with-current-buffer control (my/merge-analysis-show))))
+
+  (defun my/merge-analysis-off ()
+    "When the merge ends: its analysis goes."
+    (dolist (buf (buffer-list))
+      (when (eq (buffer-local-value 'my/merge-analysis-control buf) (current-buffer))
+        (kill-buffer buf))))
+  (add-hook 'ediff-cleanup-hook #'my/merge-analysis-off)
 
 ;; ---- ide-mode: a merge's colours and panes ----------------------------------
   ;; Ediff marks every difference you're not on in light gray, and the code's
@@ -2790,6 +3863,8 @@ markers around each conflict in the result. Runs in Ediff's control buffer."
   ;;   C  Claude wide (60%) / back to 38%
   ;;   e  show / hide the explorer (the cursor stays in the control panel)
   ;;   L  the panes back as the merge started (`my/ide-reset-layout')
+  ;;   i  show / hide the merge's analysis (see "a 3-way merge in a window of
+  ;;      its own")
   ;; In the IDE window a merge starts with the explorer and Claude showing.
   ;; C-M-b, SPC a i w / e, and right-click on any mode line do the same
   ;; anywhere else.
@@ -2877,12 +3952,13 @@ for each session, then runs this."
     (define-key ediff-mode-map "c" #'my/ide-ai-toggle)
     (define-key ediff-mode-map "C" #'my/ide-ai-wider)
     (define-key ediff-mode-map "e" #'my/merge-explorer-toggle)
-    (define-key ediff-mode-map "L" #'my/ide-reset-layout))
+    (define-key ediff-mode-map "L" #'my/ide-reset-layout)
+    (define-key ediff-mode-map "i" #'my/merge-analysis-toggle))
   (add-hook 'ediff-keymap-setup-hook #'my/merge-keys)
 
   (defun my/merge-brief-help ()
     "Ediff's one line of help, with the panes' keys."
-    "? help  ·  c Claude  ·  C wider  ·  e explorer  ·  L layout")
+    "? help  ·  i analysis  ·  c Claude  ·  C wider  ·  e explorer  ·  L layout")
   (with-eval-after-load 'ediff-help
     (setq-default ediff-brief-help-message-function #'my/merge-brief-help))
 

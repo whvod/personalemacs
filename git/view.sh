@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run a git command. In a terminal, save its output under /tmp/git-view/
-# and open it in Emacs (if Emacs is running) or in a pager. Used by the
+# and open it in Emacs (if Emacs is running: in a window of its own, a diff
+# dressed like VS Code's) or in a pager. Used by the
 # aliases in aliases.gitconfig.
 #
 # Usage: view.sh NAME EXT [--log RANGE] COMMAND [ARGS...]
@@ -57,11 +58,37 @@ fi
   printf '%s\n' "$out"
 } > "$file"
 
+# What a `git diff` compares, for Emacs's labels and side by side: BASE,
+# the commit it starts from, and NEW, what it ends at: worktree (your files
+# now), index (staged) or a commit. `git diff X` is X → worktree,
+# `git diff --cached` HEAD → index, `git diff X Y` X → Y.
+base= new=worktree
+if [ "$ext" = diff ] && [ "$1" = git ] && [ "$2" = diff ]; then
+  n=0
+  for a in "$@"; do
+    n=$((n + 1))
+    [ $n -le 2 ] && continue
+    case $a in
+      --) break ;;
+      --cached|--staged) new=index ;;
+      -*) ;;
+      *) if [ -z "$base" ]; then base=$a; else new=$a; fi ;;
+    esac
+  done
+fi
+base=$(git rev-parse -q --verify "${base:-HEAD}^{commit}" 2>/dev/null)
+case $new in
+  worktree|index) ;;
+  *) new=$(git rev-parse -q --verify "$new^{commit}" 2>/dev/null) || new=worktree ;;
+esac
+
 # Escape \ and " for an Emacs Lisp string.
 el() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+info="(:name \"$(el "$name")\" :range \"$(el "$range")\" :base \"$base\" :new \"$new\")"
+[ -n "$range" ] || info="(:name \"$(el "$name")\" :base \"$base\" :new \"$new\")"
 if command -v emacsclient >/dev/null 2>&1 &&
    emacsclient -n -e "(if (fboundp 'my/git-view-open)
-                          (my/git-view-open \"$(el "$file")\" \"$(el "$root")\")
+                          (my/git-view-open \"$(el "$file")\" \"$(el "$root")\" '$info)
                         (find-file \"$(el "$file")\"))" >/dev/null 2>&1; then
   echo "git $name: opened in Emacs ($file)"
 else

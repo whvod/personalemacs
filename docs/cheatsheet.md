@@ -6,12 +6,17 @@ itself (`home/.spacemacs`, `git/aliases.gitconfig`).
 ## git (`git/aliases.gitconfig`)
 
 Add `--stat` to any of these for just the files. In a terminal they open
-in Emacs, saved under `/tmp/git-view/` (`git/view.sh`): diffs in diff-mode
-with the commits and files listed on top, the summary as an Org outline.
+in Emacs, in a window of their own, saved under `/tmp/git-view/`
+(`git/view.sh`): diffs dressed like VS Code's (a summary on top, a bar per
+file and per change with ↗ Open / ⇄ Side by side buttons, line numbers),
+the summary as an Org outline. Each added line has a mark on the left:
+green ✓ on GitHub, blue ↑ committed but not pushed, amber ✎ not committed,
+purple + staged.
 Piped (`git last | grep foo`) or with `GIT_VIEW=term`, they print as usual.
 
 In a git view: `TAB` / `S-TAB` next / previous hunk, `}` / `{` next /
-previous file, `RET` open that line in the real file, `q` close
+previous file, `RET` open that line in the real file, `s` this file side
+by side (before | after), `r` the raw diff and back, `q` close the window
 (org summary: `TAB` folds a section).
 
 | command | shows |
@@ -22,6 +27,7 @@ previous file, `RET` open that line in the real file, `q` close
 | `git last [N]` | what the last N commits changed, as one diff (default 1) |
 | `git since <when>` | everything changed since a time: `git since yesterday`, `git since "2 hours ago"`. Write units in full (`minutes`, not `min`); words git doesn't know get BAD INPUT + suggestions |
 | `git commit --ai` | Claude writes a detailed commit message; commits only on y |
+| `git custom` | this list, with the notes from `git/aliases.gitconfig`; in zsh, `git -h` adds it under git's own list |
 
 ## Claude terminal (`SPC a c ...`)
 
@@ -65,16 +71,20 @@ Build errors: `RET` on one, or `SPC e n` / `SPC e p`, jumps to the line.
 In gdb: `C-x C-a C-b` sets a breakpoint on this line; the gud buffer takes
 gdb commands (`run`, `next`, `step`, `print x`).
 
-3-way merge (four panes: yours | theirs, result | ancestor), keys in the
-small control window at the bottom:
+3-way merge (four panes: yours | theirs, result | ancestor), in a window
+of its own with an analysis on the left: what's merging into what, each
+side's commits (✓ on GitHub / ↑ not pushed, ◆ the ones that changed this
+file), the conflicts, warnings, and what `git push` will send after.
+Keys in the small control window at the bottom:
 
 | key | does |
 |---|---|
 | `n` / `p` | next / previous conflict |
 | `a` / `b` | take yours / theirs |
 | `+` | keep both |
+| `i` | show / hide the analysis |
 | `?` | all the keys |
-| `q` | done (`y`): saves, stages when no conflict is left |
+| `q` | done (`y`): saves, stages when no conflict is left, closes the window |
 
 - copilot needs `npm install -g @github/copilot`, then `copilot login`.
 - personalserver uses the same settings as the rubber duck:
