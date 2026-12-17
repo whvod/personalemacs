@@ -3140,28 +3140,39 @@ or close this window (what right-click on a mode line did before)."
                    1 2 nil (3 . 4)))
     (add-to-list 'compilation-error-regexp-alist 'ti-cgt))
 
-  ;; ---- Interview practice: no autocomplete ---------------------------------
-  ;; Files under these folders get no completion popup (company) and no
-  ;; clangd completions, like a live coding screen. Error underlines stay.
-  (defvar my/no-complete-dirs '("~/git/interviewPrep/")
-    "Folders whose files get no autocomplete.")
+  ;; ---- Interview practice: a plain editor ----------------------------------
+  ;; Files under these folders are edited like a live coding screen: colors
+  ;; and indentation, but no language server (clangd), so no completion
+  ;; popup, no error underlines, no argument or type hints. The compiler is
+  ;; the only checker: SPC a i b / SPC a i r. The AI pane works as anywhere.
+  (defvar my/minimal-dirs '("~/git/interviewPrep/")
+    "Folders whose files get a plain editor.")
 
-  (defun my/no-complete-p ()
-    "Non-nil if this buffer's file is under `my/no-complete-dirs'."
+  (defun my/minimal-p ()
+    "Non-nil if this buffer's file is under `my/minimal-dirs'."
     (and buffer-file-name
          (cl-some (lambda (dir) (file-in-directory-p buffer-file-name dir))
-                  my/no-complete-dirs)))
+                  my/minimal-dirs)))
 
-  (defun my/no-complete-maybe ()
-    "Turn autocomplete off here if this file is under `my/no-complete-dirs'."
-    (when (my/no-complete-p)
-      (setq-local lsp-completion-enable nil) ; before lsp starts in this buffer
-      (when (bound-and-true-p lsp-completion-mode) (lsp-completion-mode -1))
-      (when (bound-and-true-p company-mode) (company-mode -1))))
+  (defun my/minimal-setup ()
+    "Turn the helpers off here if this file is under `my/minimal-dirs'."
+    (when (my/minimal-p)
+      (when (bound-and-true-p company-mode) (company-mode -1))
+      (when (bound-and-true-p flycheck-mode) (flycheck-mode -1))
+      (when (bound-and-true-p flymake-mode) (flymake-mode -1))))
 
-  (add-hook 'prog-mode-hook #'my/no-complete-maybe -90)
-  ;; Spacemacs and lsp turn company on later; turn it straight back off.
-  (add-hook 'company-mode-hook #'my/no-complete-maybe)
+  (add-hook 'prog-mode-hook #'my/minimal-setup 90)
+  ;; Spacemacs turns these on later; turn them straight back off.
+  (add-hook 'company-mode-hook #'my/minimal-setup)
+  (add-hook 'flycheck-mode-hook #'my/minimal-setup)
+  (add-hook 'flymake-mode-hook #'my/minimal-setup)
+
+  ;; The c-c++ layer starts clangd with `lsp-deferred': not in these folders.
+  (defun my/minimal-no-lsp (&rest _)
+    "Non-nil (skip starting lsp) in a file under `my/minimal-dirs'."
+    (my/minimal-p))
+  (advice-add 'lsp-deferred :before-until #'my/minimal-no-lsp)
+  (advice-add 'lsp :before-until #'my/minimal-no-lsp)
 
   ;; ---- ide-mode: 3-way merge (SPC a i m, SPC a i M) ---------------------------
   ;; A file with merge conflicts opens in a 3-way merge (Ediff), four panes:
