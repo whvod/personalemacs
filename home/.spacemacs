@@ -3029,6 +3029,12 @@ or close this window (what right-click on a mode line did before)."
     "Where gcc puts FILE's program: NAME.out next to it."
     (concat (file-name-sans-extension file) ".out"))
 
+  ;; gcc marks warning names as clickable links (an OSC 8 escape code).
+  ;; ansi-term can't read those: it swallows the rest of the line and then
+  ;; garbles what the program prints. GCC_URLS=no turns the links off for
+  ;; everything started from Emacs.
+  (setenv "GCC_URLS" "no")
+
   (defun my/ide-gcc-command (file)
     "The gcc command that builds FILE, run from FILE's folder."
     (format "gcc -std=c11 -Wall -Wextra -g -o %s %s"
@@ -3133,6 +3139,29 @@ or close this window (what right-click on a mode line did before)."
                    "^\"\\([^\"\n]+\\)\", line \\([0-9]+\\): \\(?:fatal error\\|error\\|\\(warning\\)\\|\\(remark\\)\\)"
                    1 2 nil (3 . 4)))
     (add-to-list 'compilation-error-regexp-alist 'ti-cgt))
+
+  ;; ---- Interview practice: no autocomplete ---------------------------------
+  ;; Files under these folders get no completion popup (company) and no
+  ;; clangd completions, like a live coding screen. Error underlines stay.
+  (defvar my/no-complete-dirs '("~/git/interviewPrep/")
+    "Folders whose files get no autocomplete.")
+
+  (defun my/no-complete-p ()
+    "Non-nil if this buffer's file is under `my/no-complete-dirs'."
+    (and buffer-file-name
+         (cl-some (lambda (dir) (file-in-directory-p buffer-file-name dir))
+                  my/no-complete-dirs)))
+
+  (defun my/no-complete-maybe ()
+    "Turn autocomplete off here if this file is under `my/no-complete-dirs'."
+    (when (my/no-complete-p)
+      (setq-local lsp-completion-enable nil) ; before lsp starts in this buffer
+      (when (bound-and-true-p lsp-completion-mode) (lsp-completion-mode -1))
+      (when (bound-and-true-p company-mode) (company-mode -1))))
+
+  (add-hook 'prog-mode-hook #'my/no-complete-maybe -90)
+  ;; Spacemacs and lsp turn company on later; turn it straight back off.
+  (add-hook 'company-mode-hook #'my/no-complete-maybe)
 
   ;; ---- ide-mode: 3-way merge (SPC a i m, SPC a i M) ---------------------------
   ;; A file with merge conflicts opens in a 3-way merge (Ediff), four panes:
