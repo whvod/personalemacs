@@ -467,7 +467,7 @@ It should only modify the values of Spacemacs settings."
    ;;   :size-limit-kb 1000)
    ;; When used in a plist, `visual' takes precedence over `relative'.
    ;; (default nil)
-   dotspacemacs-line-numbers nil
+   dotspacemacs-line-numbers t
 
    ;; Code folding method. Possible values are `evil', `origami' and `vimish'.
    ;; (default 'evil)
@@ -1596,10 +1596,10 @@ for each commit (its hash and subject), else one per kind of WHERE."
     "A file's STATUS letter, coloured as VS Code does."
     (propertize (format " %s " status)
                 'face `(:foreground ,(pcase status ("A" "#73c991") ("D" "#f2545b")
-                                       ("R" "#4a9eff") ("B" "#8b95a7") (_ "#e2c08d"))
+                                            ("R" "#4a9eff") ("B" "#8b95a7") (_ "#e2c08d"))
                                     :weight bold)
                 'help-echo (pcase status ("A" "added") ("D" "deleted") ("R" "renamed")
-                             ("B" "binary") (_ "changed"))))
+                                  ("B" "binary") (_ "changed"))))
 
   (defun my/git-view-path (file)
     "FILE's path, old → new when it was renamed."
@@ -2405,8 +2405,8 @@ window, or they would come back over the new one."
         (when (and persp (not (eq persp :nil)) (persp-p persp))
           (setf (cl-struct-slot-value 'perspective 'window-conf persp) nil)
           (dolist (key '(gui-eyebrowse-window-configs gui-eyebrowse-current-slot
-                         gui-eyebrowse-last-slot term-eyebrowse-window-configs
-                         term-eyebrowse-current-slot term-eyebrowse-last-slot))
+                                                      gui-eyebrowse-last-slot term-eyebrowse-window-configs
+                                                      term-eyebrowse-current-slot term-eyebrowse-last-slot))
             (set-persp-parameter key nil persp))))))
 
   (defun my/ide-fresh-workspace (frame)
@@ -2740,7 +2740,7 @@ with the drag instead of ending it."
       (cl-letf (((symbol-function 'set-transient-map)
                  (lambda (map &rest rest)
                    (dolist (area '(left-fringe right-fringe vertical-scroll-bar
-                                   horizontal-scroll-bar tab-line))
+                                               horizontal-scroll-bar tab-line))
                      (define-key map (vector area) map))
                    (apply set-map map rest))))
         (apply fn args))))
@@ -2832,14 +2832,14 @@ open one whose tab was dragged out past `my/ide-tab-open-columns'."
     (unless (my/ide-tab-window pane)
       (let* ((window-min-width 1)       ; narrower than any window may usually be
              (win
-        (display-buffer-in-side-window
-         (my/ide-tab-buffer pane)
-         `((side . ,(if (eq pane 'explorer) 'left 'right)) (slot . 0)
-           (window-width . ,my/ide-tab-columns)
-           (dedicated . t)
-           (window-parameters . ((no-delete-other-windows . t)
-                                 (no-other-window . t)
-                                 (my/ide-tab . ,pane)))))))
+              (display-buffer-in-side-window
+               (my/ide-tab-buffer pane)
+               `((side . ,(if (eq pane 'explorer) 'left 'right)) (slot . 0)
+                 (window-width . ,my/ide-tab-columns)
+                 (dedicated . t)
+                 (window-parameters . ((no-delete-other-windows . t)
+                                       (no-other-window . t)
+                                       (my/ide-tab . ,pane)))))))
         ;; No fringes or scroll bar: the strip's few columns are for its text.
         (when win
           (set-window-fringes win 0 0)
@@ -3741,7 +3741,7 @@ COUNTS: `my/merge-diff-counts'."
 
          (head (tag "B" 'my/merge-theirs) " INCOMING · theirs: " b)
          (my/merge-github-line root (and (my/git-lines root "rev-parse" "--verify" "-q"
-                                                      (concat "refs/heads/" b))
+                                                       (concat "refs/heads/" b))
                                          b)
                                theirs no-remote)
          (format "   %s%s\n" (if merge (concat (plural n-b "commit") " since the split") "the commit")
@@ -3877,7 +3877,7 @@ Runs in Ediff's control buffer when the merge starts."
         (kill-buffer buf))))
   (add-hook 'ediff-cleanup-hook #'my/merge-analysis-off)
 
-;; ---- ide-mode: a merge's colours and panes ----------------------------------
+  ;; ---- ide-mode: a merge's colours and panes ----------------------------------
   ;; Ediff marks every difference you're not on in light gray, and the code's
   ;; own colours (light blue numbers...) vanish on it. Made for a dark theme:
   ;;   - a difference you're not on: a faint gray band, the code's colours kept
