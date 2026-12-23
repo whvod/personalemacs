@@ -1934,9 +1934,9 @@ q in Ediff's control panel comes back here."
   ;; When Emacs starts without files, and in each new emacsclient window
   ;; without files, the frame is maximized and split in four:
   ;;   +------+------------------+------------------+
-  ;;   | file | Claude           | editor           |
-  ;;   | expl-+------------------+                  |
-  ;;   | orer | terminal (SPC ') |                  |
+  ;;   | file | editor           | Claude           |
+  ;;   | expl-|                  +------------------+
+  ;;   | orer |                  | terminal (SPC ') |
   ;;   +------+------------------+------------------+
   ;; The explorer is treemacs's own side window: a thin column down the left
   ;; that stays put when the other windows change (SPC w + leaves it alone).
@@ -2214,11 +2214,12 @@ others running out of sight (SPC a c t shows them)."
 
   (defun my/ide-layout (pick)
     "Show the explorer down the left and split the rest of the frame into
-Claude, terminal and editor, in PICK's project (see `my/startup-pick').
+the editor, then Claude over the terminal on the right, in PICK's
+project (see `my/startup-pick').
 Leaves the cursor in the explorer."
     (let* ((root (plist-get pick :root))
-           (claude-win (selected-window))
-           (editor-win (split-window claude-win nil 'right))
+           (editor-win (selected-window))
+           (claude-win (split-window editor-win nil 'right))
            (term-win (split-window claude-win nil 'below)))
       (set-window-parameter claude-win 'my/role 'claude)
       (set-window-parameter editor-win 'my/role 'editor)
