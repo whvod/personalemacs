@@ -1005,6 +1005,10 @@ to the editor), and shows the same chat again."
                    '("/p/src/" . "gcc -std=c11 -Wall -Wextra -g -o reverse.out reverse.c && ./reverse.out")))
     (should (equal (my/ide-compile-plan "/p/" 'make) '("/p/" . "make -k")))
     (should (equal (my/ide-run-plan "/p/" 'make) '("/p/" . "make run")))
+    ;; In a C file, that file: the Makefile picks it with FILE.
+    (should (equal (my/ide-run-plan "/p/" 'make "/p/src/ring buf.c")
+                   '("/p/" . "make run FILE=src/ring\\ buf.c")))
+    (should (equal (my/ide-run-plan "/p/" 'make "/p/notes.md") '("/p/" . "make run")))
     ;; TI's messages are relative to Debug/, so the build runs there.
     (should (equal (my/ide-compile-plan "/my proj/" 'ccs)
                    '("/my proj/Debug/" . "/repo/ide/ccs.sh build /my\\ proj")))

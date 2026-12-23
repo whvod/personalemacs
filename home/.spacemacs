@@ -3057,7 +3057,8 @@ or close this window (what right-click on a mode line did before)."
   ;;   ccs   a Code Composer Studio project (.ccsproject): CCS 12.8.1 builds
   ;;         it without its window (ide/ccs.sh), r loads it onto the board
   ;;         and runs it; C2000 has no gdb, so d offers the CCS window
-  ;;   make  a Makefile: make; r runs `make run'
+  ;;   make  a Makefile: make; r runs `make run', with FILE=the file you're
+  ;;         in when it's a C file (a Makefile that knows FILE runs that one)
   ;;   file  anything else: the C file you're in, with gcc, into NAME.out
   ;; b shows the compiler's messages in a list: RET or SPC e n jumps to each
   ;; error (TI's "file", line N: error #… too). r runs in the IDE's terminal,
@@ -3119,7 +3120,10 @@ or close this window (what right-click on a mode line did before)."
       ('ccs (let ((script (shell-quote-argument (my/repo-file "ide/ccs.sh")))
                   (dir (shell-quote-argument (directory-file-name root))))
               (cons root (format "%s build %s && %s load %s" script dir script dir))))
-      ('make (cons root "make run"))
+      ('make (cons root (if (and file (string-match-p "\\.c\\'" file))
+                            (format "make run FILE=%s"
+                                    (shell-quote-argument (file-relative-name file root)))
+                          "make run")))
       ('file (cons (file-name-directory file)
                    (format "%s && ./%s" (my/ide-gcc-command file)
                            (shell-quote-argument
@@ -3142,7 +3146,8 @@ or close this window (what right-click on a mode line did before)."
     (interactive)
     (let* ((root (my/ide-root))
            (kind (my/ide-kind root))
-           (plan (my/ide-run-plan root kind (and (eq kind 'file) (my/ide-c-file))))
+           (plan (my/ide-run-plan root kind (if (eq kind 'file) (my/ide-c-file)
+                                              (buffer-file-name))))
            (win (or (my/ide-role-window 'terminal)
                     (split-window (window-main-window) -12 'below))))
       (save-some-buffers t (lambda () (and buffer-file-name
