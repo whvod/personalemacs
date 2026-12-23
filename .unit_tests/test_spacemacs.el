@@ -1546,6 +1546,42 @@ and let go, or clicked, it opens the explorer. Narrower, nothing happens."
         (st-only-window)
         (set-window-parameter (selected-window) 'my/role nil)))))
 
+(ert-deftest st-ide-zen-ai-tab-stays-on-the-edge ()
+  "In zen, showing then hiding the AI pane puts its tab back on the right
+edge, not between the editor and the output (twice, so nothing drifts)."
+  (st-load-tabs)
+  (st-load 'defconst 'my/ide-zen-output-share)
+  (dolist (f '(my/ide-zen-build my/ide-role-window my/ide-ai-window my/ide-ai-width
+               my/ide-ai-show my/ide-pane-hide my/ide-ai-toggle my/ide-explorer-window))
+    (st-load 'defun f))
+  (cl-letf (((symbol-function 'my/ide-terminal)
+             (lambda (_root) (switch-to-buffer (get-buffer-create "*st-term*"))))
+            ((symbol-function 'my/ide-root) (lambda () "/tmp/"))
+            ((symbol-function 'my/ide-ai-check) #'ignore)
+            ((symbol-function 'my/merge-control-window) #'ignore)
+            ((symbol-function 'my/claude-show-running)
+             (lambda (win _root) (set-window-buffer win (get-buffer-create "*st-ai*")) t)))
+    (unwind-protect
+        (progn
+          (st-only-window)
+          (my/ide-zen-build "/tmp/" nil)
+          (let ((editor-width (window-total-width (my/ide-role-window 'editor))))
+            (dotimes (_ 2)
+              (my/ide-tab-open 'ai)
+              (should (my/ide-ai-window))
+              (my/ide-ai-toggle)
+              (should-not (my/ide-ai-window))
+              (let ((tab (my/ide-tab-window 'ai))
+                    (term (my/ide-role-window 'terminal)))
+                (should tab)
+                (should (> (window-left-column tab) (window-left-column term)))
+                (should (= (window-total-width (my/ide-role-window 'editor))
+                           editor-width))))))
+      (dolist (b '("*st-term*" "*st-ai*"))
+        (when (get-buffer b) (kill-buffer b)))
+      (st-only-window)
+      (set-window-parameter (selected-window) 'my/role nil))))
+
 (ert-deftest st-ide-zen-toggle ()
   "SPC a i z switches the layout both ways; SPC a i l keeps the one that's on;
 outside the IDE it opens the IDE window first, in zen."

@@ -2956,12 +2956,18 @@ Runs in Ediff's control buffer when the merge starts."
 folder) on the left, ROOT's terminal on the right, the explorer and the AI
 pane as tabs."
     (let* ((editor-win (selected-window))
-           (term-win (split-window
-                      editor-win
-                      ;; Negative: the new window, on the right, gets this many columns.
-                      (- (max 30 (round (* my/ide-zen-output-share
-                                           (window-total-width editor-win)))))
-                      'right)))
+           (term-win
+            ;; The editor and the output get a parent of their own that is
+            ;; never merged away. Side by side, they'd otherwise join the
+            ;; frame's row of windows once the AI pane opens and closes, and
+            ;; its tab would come back between them instead of on the edge.
+            (let ((window-combination-limit t))
+              (split-window
+               editor-win
+               ;; Negative: the new window, on the right, gets this many columns.
+               (- (max 30 (round (* my/ide-zen-output-share
+                                    (window-total-width editor-win)))))
+               'right))))
       (set-window-parameter editor-win 'my/role 'editor)
       (set-window-parameter term-win 'my/role 'terminal)
       (with-selected-window editor-win
