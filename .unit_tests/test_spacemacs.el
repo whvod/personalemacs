@@ -1591,6 +1591,23 @@ edge, not between the editor and the output (twice, so nothing drifts)."
       (st-only-window)
       (set-window-parameter (selected-window) 'my/role nil))))
 
+(ert-deftest st-terminal-size-ignores-hidden-frame ()
+  "Terminals size to their visible windows: the server's hidden first frame
+doesn't count, unless it's the only place the terminal shows."
+  (st-load 'defun 'my/process-window-size)
+  (should (member '(setq window-adjust-process-window-size-function #'my/process-window-size)
+                  (st-find 'setq)))
+  ;; Each fake window is its own frame and terminal; `hidden' is on the initial one.
+  (cl-letf (((symbol-function 'window-frame) #'identity)
+            ((symbol-function 'frame-terminal) #'identity)
+            ((symbol-function 'terminal-name)
+             (lambda (term) (if (eq term 'hidden) "initial_terminal" "x")))
+            ((symbol-function 'window-adjust-process-window-size-smallest)
+             (lambda (_process windows) windows)))
+    (should (equal (my/process-window-size nil '(hidden pane)) '(pane)))
+    (should (equal (my/process-window-size nil '(pane other)) '(pane other)))
+    (should (equal (my/process-window-size nil '(hidden)) '(hidden)))))
+
 (ert-deftest st-ide-zen-toggle ()
   "SPC a i z switches the layout both ways; SPC a i l keeps the one that's on;
 outside the IDE it opens the IDE window first, in zen."

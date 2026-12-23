@@ -3091,6 +3091,23 @@ or close this window (what right-click on a mode line did before)."
     "Where gcc puts FILE's program: NAME.out next to it."
     (concat (file-name-sans-extension file) ".out"))
 
+  ;; A terminal (Claude's eat, ansi-term) sizes itself to the smallest window
+  ;; showing it. The Emacs server's hidden first frame ("F1", on the
+  ;; initial terminal) can end up showing Claude after SPC q r; it's never
+  ;; seen, but its 23 rows made Claude draw only 23 rows in a taller pane,
+  ;; leaving the bottom blank. Windows on that frame don't count.
+  (defun my/process-window-size (process windows)
+    "`window-adjust-process-window-size-smallest' over WINDOWS, leaving out
+windows on the hidden initial frame (unless that's all there is)."
+    (window-adjust-process-window-size-smallest
+     process
+     (or (cl-remove-if (lambda (w)
+                         (equal (terminal-name (frame-terminal (window-frame w)))
+                                "initial_terminal"))
+                       windows)
+         windows)))
+  (setq window-adjust-process-window-size-function #'my/process-window-size)
+
   ;; gcc marks warning names as clickable links (an OSC 8 escape code).
   ;; ansi-term can't read those: it swallows the rest of the line and then
   ;; garbles what the program prints. GCC_URLS=no turns the links off for
