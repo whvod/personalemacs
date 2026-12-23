@@ -134,7 +134,8 @@ must be among the states of that `evil-define-key'."
                   my/ide-tab-buffer my/ide-tab-window my/ide-tab-show my/ide-tab-hide
                   my/ide-tab-open my/ide-tab-click my/ide-layout-kind my/ide-reset-layout
                   my/merge-reset-layout my/merge-show-panes my/merge-start-layout
-                  my/ide-reset-ide-layout my/claude-classic-mode my/claude-scroll-bar
+                  my/ide-reset-ide-layout my/ide-zen-build my/ide-zen-toggle
+                  my/claude-classic-mode my/claude-scroll-bar
                   my/merge-button my/merge-choose my/merge-click my/merge-status
                   my/merge-bar my/merge-buttons-refresh my/merge-nav
                   my/view-frame my/git-view-parse my/git-view-runs my/git-view-blame
@@ -962,7 +963,7 @@ to the editor), and shows the same chat again."
                     ("aim" . my/ide-merge) ("aiM" . my/ide-merge-claude)
                     ("aip" . my/ide-paste-image) ("aio" . my/ide-ocr-to-clipboard)
                     ("aie" . my/ide-explorer-toggle) ("aiw" . my/ide-ai-wider)
-                    ("ail" . my/ide-reset-layout)))
+                    ("ail" . my/ide-reset-layout) ("aiz" . my/ide-zen-toggle)))
       (should (eq (cdr (assoc (car want) pairs)) (cdr want)))))
   (should (eq (st-key-command 'eat-mode-map "C-M-b" 'insert) 'my/ide-ai-toggle))
   (should (eq (st-key-command 'term-raw-map "C-M-b" 'insert) 'my/ide-ai-toggle))
@@ -1510,6 +1511,77 @@ and let go, or clicked, it opens the explorer. Narrower, nothing happens."
               (my/ide-reset-layout))
             (should (equal done '(merge ide))))
         (set-frame-parameter nil 'my/ide nil)))))
+
+;; Zen: the code on the left, the output terminal on the right, the
+;; explorer and the AI pane as tabs.
+(ert-deftest st-ide-zen-build ()
+  "SPC a i z: editor left, terminal right (40%), a tab on each edge."
+  (st-load-tabs)
+  (st-load 'defconst 'my/ide-zen-output-share)
+  (st-load 'defun 'my/ide-zen-build)
+  (st-load 'defun 'my/ide-role-window)
+  (let ((file (make-temp-file "st-zen" nil ".c")))
+    (cl-letf (((symbol-function 'my/ide-terminal)
+               (lambda (_root) (switch-to-buffer (get-buffer-create "*st-term*")))))
+      (unwind-protect
+          (progn
+            (st-only-window)
+            (my/ide-zen-build "/tmp/" file)
+            (let ((editor (my/ide-role-window 'editor))
+                  (term (my/ide-role-window 'terminal)))
+              (should (and editor term))
+              (should (eq (selected-window) editor))
+              (should (equal (buffer-file-name (window-buffer editor)) file))
+              (should (equal (buffer-name (window-buffer term)) "*st-term*"))
+              ;; Side by side, the output on the right, the same height.
+              (should (< (window-left-column editor) (window-left-column term)))
+              (should (= (window-top-line editor) (window-top-line term)))
+              (should (window-dedicated-p term))
+              (should (< (window-total-width term) (window-total-width editor))))
+            (should (my/ide-tab-window 'explorer))
+            (should (my/ide-tab-window 'ai)))
+        (when (get-file-buffer file) (kill-buffer (get-file-buffer file)))
+        (when (get-buffer "*st-term*") (kill-buffer "*st-term*"))
+        (delete-file file)
+        (st-only-window)
+        (set-window-parameter (selected-window) 'my/role nil)))))
+
+(ert-deftest st-ide-zen-toggle ()
+  "SPC a i z switches the layout both ways; SPC a i l keeps the one that's on;
+outside the IDE it opens the IDE window first, in zen."
+  (dolist (f '(my/ide-zen-toggle my/ide-reset-ide-layout my/ide-role-window))
+    (st-load 'defun f))
+  (let (built opened)
+    (cl-letf (((symbol-function 'my/ide-zen-build) (lambda (&rest _) (push 'zen built)))
+              ((symbol-function 'my/ide-build) (lambda (&rest _) (push 'ide built)))
+              ((symbol-function 'my/ide-explorer-width) #'ignore)
+              ((symbol-function 'my/claude-buffer-p) #'ignore)
+              ((symbol-function 'my/merge-control-window) #'ignore)
+              ((symbol-function 'my/ide-open)
+               (lambda () (push t opened) (set-frame-parameter nil 'my/ide "/tmp/"))))
+      (unwind-protect
+          (progn
+            (set-frame-parameter nil 'my/ide "/tmp/")
+            (my/ide-zen-toggle)
+            (should (frame-parameter nil 'my/ide-zen))
+            (my/ide-reset-ide-layout)       ; SPC a i l stays in zen
+            (my/ide-zen-toggle)
+            (should-not (frame-parameter nil 'my/ide-zen))
+            (should (equal built '(ide zen zen)))
+            (should-not opened)
+            ;; Not in an IDE window: open it, then zen.
+            (set-frame-parameter nil 'my/ide nil)
+            (setq built nil)
+            (my/ide-zen-toggle)
+            (should opened)
+            (should (equal built '(zen)))
+            ;; Not during a merge.
+            (cl-letf (((symbol-function 'my/merge-control-window) #'selected-window))
+              (should-error (my/ide-zen-toggle) :type 'user-error)))
+        (set-frame-parameter nil 'my/ide nil)
+        (set-frame-parameter nil 'my/ide-zen nil)
+        (st-only-window)
+        (set-window-parameter (selected-window) 'my/role nil)))))
 
 (ert-deftest st-merge-colours-keep-the-code-readable ()
   "No light gray behind code: the bands only set a dark background, the

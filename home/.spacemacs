@@ -2934,11 +2934,61 @@ Runs in Ediff's control buffer when the merge starts."
       (set-window-dedicated-p nil nil)
       (dolist (p '(my/role no-delete-other-windows))
         (set-window-parameter nil p nil))
-      (my/ide-build root file)
+      (if (frame-parameter nil 'my/ide-zen)
+          (my/ide-zen-build root file)
+        (my/ide-build root file))
       ;; A buffer that isn't a file (magit, help...) goes back in the editor too.
       (when (and buf (not file) (buffer-live-p buf) (not (my/claude-buffer-p buf)))
         (set-window-buffer (my/ide-role-window 'editor) buf))
       (my/ide-explorer-width (selected-frame))))
+
+  ;; Zen (SPC a i z): for practice drills, the code on the left and the
+  ;; program's output on the right, nothing else. The right pane is the IDE's
+  ;; own terminal, where SPC a i r builds and runs, so a program can still
+  ;; read what you type; no second shell. The explorer and the AI pane wait
+  ;; as tabs on the edges (a click, or SPC a i e / SPC a i a, opens them).
+  ;; SPC a i l keeps whichever layout is on; SPC a i z switches back.
+  (defconst my/ide-zen-output-share 0.4
+    "The share of the width the output pane gets in the zen layout.")
+
+  (defun my/ide-zen-build (root file)
+    "Lay out this IDE window for ROOT in zen: the editor on FILE (else ROOT's
+folder) on the left, ROOT's terminal on the right, the explorer and the AI
+pane as tabs."
+    (let* ((editor-win (selected-window))
+           (term-win (split-window
+                      editor-win
+                      ;; Negative: the new window, on the right, gets this many columns.
+                      (- (max 30 (round (* my/ide-zen-output-share
+                                           (window-total-width editor-win)))))
+                      'right)))
+      (set-window-parameter editor-win 'my/role 'editor)
+      (set-window-parameter term-win 'my/role 'terminal)
+      (with-selected-window editor-win
+        (if file (find-file file) (dired root)))
+      (with-selected-window term-win
+        (my/ide-terminal root))
+      ;; Help, magit and the like open in the editor, not over the output.
+      (set-window-dedicated-p term-win 'my/ide)
+      (my/ide-tab-show 'explorer)
+      (my/ide-tab-show 'ai)
+      (select-window editor-win)))
+
+  (defun my/ide-zen-toggle ()
+    "Switch this IDE window between the zen layout and the usual one.
+Anywhere else, open this project's IDE window (SPC a i i) in zen."
+    (interactive)
+    (unless (frame-parameter nil 'my/ide)
+      (my/ide-open)
+      (set-frame-parameter nil 'my/ide-zen nil)) ; so the switch below turns zen on
+    (when (my/merge-control-window)
+      (user-error "Finish or quit the 3-way merge first (q in its control panel)"))
+    (let ((zen (not (frame-parameter nil 'my/ide-zen))))
+      (set-frame-parameter nil 'my/ide-zen zen)
+      (my/ide-reset-ide-layout)
+      (message (if zen
+                   "Zen: code | output (SPC a i r runs). SPC a i z: the usual layout"
+                 "The usual IDE layout. SPC a i z: zen"))))
 
   ;; Right-click.
   (defun my/ide-ai-name ()
@@ -2958,6 +3008,9 @@ Runs in Ediff's control buffer when the merge starts."
                                 #'my/ide-ai-wider))
                   (cons (if (my/ide-explorer-window) "Hide explorer" "Show explorer")
                         #'my/ide-explorer-toggle)
+                  (and (eq (my/ide-layout-kind) 'ide)
+                       (cons (if (frame-parameter nil 'my/ide-zen) "Usual layout" "Zen layout")
+                             #'my/ide-zen-toggle))
                   (and (my/ide-layout-kind)
                        (cons "Reset layout" #'my/ide-reset-layout))))))
 
@@ -2990,7 +3043,8 @@ or close this window (what right-click on a mode line did before)."
   (spacemacs/set-leader-keys
     "aie" #'my/ide-explorer-toggle
     "aiw" #'my/ide-ai-wider
-    "ail" #'my/ide-reset-layout)
+    "ail" #'my/ide-reset-layout
+    "aiz" #'my/ide-zen-toggle)
 
   ;; ---- ide-mode: C, build / run / debug (SPC a i b, r, d) --------------------
   ;; What a project is decides how it builds:
