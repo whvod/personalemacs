@@ -25,6 +25,7 @@ python3 setup/setup.py --list            # which steps are done
 python3 setup/setup.py --only links,git  # just some steps
 python3 setup/setup.py --skip latex      # TeX Live is ~5 GB / 30-60 min
 python3 setup/setup.py --skip ccs        # no Code Composer Studio
+python3 setup/setup.py --skip fingerprint  # password only for sudo and login
 python3 setup/setup.py --os windows --dry-run   # preview the Windows plan
 ```
 
@@ -190,7 +191,32 @@ perl install-tl --profile=texlive.profile --location=$mirror/systems/texlive/tln
 
 Add packages later with `tlmgr install <name>`.
 
-### 14. ccs: Code Composer Studio 12.8.1 (C2000)
+### 14. fingerprint: the ThinkPad's reader, for sudo and login
+
+Only on a machine with the `06cb:00a2` reader (`lsusb`; ThinkPad L380 Yoga),
+and optional: `--skip fingerprint`. libfprint has no driver for it, so
+`setup/fingerprint.sh` installs an unmerged one
+([python-validity PR #261](https://github.com/uunicorn/python-validity/pull/261))
+at a fixed commit, behind open-fprintd with a security patch
+(`setup/fingerprint.patch`).
+
+```sh
+sudo setup/fingerprint.sh install
+sudo fprintd-enroll -f right-index-finger $USER   # six touches, moving a little
+fprintd-verify                # a miss now and then is normal
+fprintd-verify                # with another finger: must say verify-no-match
+sudo setup/fingerprint.sh on  # setup.py does this too
+```
+
+- The password always works; `sudo` asks for it after a missed touch or 10 s.
+- `sudo setup/fingerprint.sh off` goes back to password only, `uninstall`
+  removes everything.
+- `enroll-failed` after six good touches: that finger is already enrolled.
+  Run `fprintd-delete $USER` first.
+- Logging in by finger doesn't unlock the keyring: it asks for the password.
+- The reader must be paired with this laptop (it is if Windows ever ran on it).
+
+### 15. ccs: Code Composer Studio 12.8.1 (C2000)
 
 Skipped if `~/ti/ccs1281` (or `/opt/ti/ccs1281`) already has CCS. TI tests
 CCS on Ubuntu up to 22.04; on 24.04 it works with three extra packages, one

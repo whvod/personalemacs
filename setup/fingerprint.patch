@@ -1,0 +1,73 @@
+open-fprintd: only root may register a reader, enroll a finger, send raw
+sensor commands or suspend. Without this any local program can register a
+fake reader, answer "verify-match", and pass sudo.
+
+diff --git a/openfprintd/device.py b/openfprintd/device.py
+index f79eeaa..dbb042f 100644
+--- a/openfprintd/device.py
++++ b/openfprintd/device.py
+@@ -265,6 +265,7 @@ class Device(dbus.service.Object):
+                          connection_keyword='connection',
+                          sender_keyword='sender')
+     def EnrollStart(self, finger_name, sender, connection):
++        self.manager.require_root(sender)
+         logging.debug('EnrollStart')
+ 
+         if self.owner_watcher is None or self.claim_sender != sender:
+@@ -306,6 +307,7 @@ class Device(dbus.service.Object):
+                          connection_keyword='connection',
+                          sender_keyword='sender')
+     def RunCmd(self, s, sender, connection):
++        self.manager.require_root(sender)
+         logging.debug('RunCmd')
+         return self.target.RunCmd(s, signature='s')
+ 
+diff --git a/openfprintd/manager.py b/openfprintd/manager.py
+index bc82ee7..53f48a5 100644
+--- a/openfprintd/manager.py
++++ b/openfprintd/manager.py
+@@ -1,7 +1,7 @@
+ 
+ import dbus.service
+ import logging
+-from openfprintd.device import Device
++from openfprintd.device import Device, PermissionDenied
+ 
+ INTERFACE_NAME = 'net.reactivated.Fprint.Manager'
+ 
+@@ -14,6 +14,10 @@ class Manager(dbus.service.Object):
+         self.bus_name = bus_name
+         self.devices = {}
+ 
++    def require_root(self, sender):
++        if self.bus_name.get_bus().get_unix_user(sender) != 0:
++            raise PermissionDenied()
++
+     @dbus.service.method(dbus_interface=INTERFACE_NAME,
+                          in_signature='', 
+                          out_signature='ao',
+@@ -47,7 +51,7 @@ class Manager(dbus.service.Object):
+                          connection_keyword='connection',
+                          sender_keyword='sender')
+     def RegisterDevice(self, dev, sender, connection):
+-        # TODO: polkit: make sure we're talking to a root process!
++        self.require_root(sender)
+         logging.debug('RegisterDevice %s %s' % (sender, repr(dev)))
+ 
+         if dev not in self.devices:
+@@ -62,6 +66,7 @@ class Manager(dbus.service.Object):
+                          connection_keyword='connection',
+                          sender_keyword='sender')
+     def Suspend(self, sender, connection):
++        self.require_root(sender)
+         logging.debug('Suspend')
+ 
+         for dev in self.devices.values():
+@@ -75,6 +80,7 @@ class Manager(dbus.service.Object):
+                          connection_keyword='connection',
+                          sender_keyword='sender')
+     def Resume(self, sender, connection):
++        self.require_root(sender)
+         logging.debug('Resume')
+ 
+         for dev in self.devices.values():

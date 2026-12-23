@@ -110,6 +110,10 @@ LIBTINFO5 = {"url": "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/"
                     "libtinfo5_6.3-2ubuntu0.4_amd64.deb",
              "sha256": "ced0914b02b9ea9b1a221c1d273eb454dbb2630a9a2976043044a99be5495a28"}
 
+# The ThinkPad L380 Yoga's reader: setup/fingerprint.sh has its driver.
+FINGERPRINT_USB = ("06cb", "00a2")
+FINGERPRINT_DIR = Path("/opt/fingerprint")
+
 WSL_DISTRO = "Ubuntu-24.04"   # what Mint 22 is built on
 REPO_URL = "https://github.com/whvod/personalemacs.git"
 
@@ -476,6 +480,29 @@ class Setup:
             self.run(["perl", str(installer), f"--profile={profile}",
                       f"--location={mirror}{TLNET}"], cwd=installer.parent)
 
+    @staticmethod
+    def has_fingerprint_reader():
+        for vendor in Path("/sys/bus/usb/devices").glob("*/idVendor"):
+            try:
+                usb = (vendor.read_text().strip(),
+                       (vendor.parent / "idProduct").read_text().strip())
+            except OSError:
+                continue
+            if usb == FINGERPRINT_USB:
+                return True
+        return False
+
+    def done_fingerprint(self):
+        # Only "installed": turned off by hand (fingerprint.sh off) stays off.
+        return FINGERPRINT_DIR.is_dir() or not self.has_fingerprint_reader()
+
+    def do_fingerprint(self):
+        script = str(REPO / "setup" / "fingerprint.sh")
+        self.run(["sudo", script, "install"])
+        self.run(["sudo", script, "on"])
+        self.say("then enroll: sudo fprintd-enroll -f right-index-finger $USER")
+        self.say(f"password only again: sudo {script} off")
+
     # ---- Code Composer Studio ------------------------------------------------
     def native(self):
         """True when planning for the system this script is running on."""
@@ -609,6 +636,8 @@ class Setup:
         ("claude", "linux", "Claude Code CLI (official installer)"),
         ("texlab", "linux", "texlab, the LaTeX language server, in ~/.local/bin"),
         ("latex", "linux", "TeX Live (big) in ~/texlive, programs in ~/.local/bin"),
+        ("fingerprint", "linux", "fingerprint for sudo and login, if this laptop has the "
+                                 "06cb:00a2 reader (optional: --skip fingerprint)"),
         ("ccs", "linux windows", "Code Composer Studio 12.8.1 for C2000 (on Windows itself, not in WSL)"),
     ]
 
