@@ -64,6 +64,8 @@ Guesses: the window doesn't scroll to the process mark, or zsh's
 and a long run of spaces, so ~PROMPT_SP~ padded past the edge).
 Next time: scroll down to see whether the text is below the window,
 and compare ~echo $COLUMNS~ with the pane width.
+Dec 18 2026: the ~SPC a i r~ terminal got messed up after a few runs in a
+row and had to be cleared. Maybe the same bug.
 
 *** DONE dark blue in the ansi-term is hard to read against the black background. make that blue lighter
 Emacs's default terminal blue (~blue2~, #0000ee) is now #6fa8ff, bright
