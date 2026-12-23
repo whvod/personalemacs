@@ -3141,8 +3141,14 @@ or close this window (what right-click on a mode line did before)."
       (let ((default-directory (car plan)))
         (compile (cdr plan)))))
 
+  (defun my/ide-run-line (plan)
+    "What `my/ide-run' types into the terminal for PLAN (DIRECTORY . COMMAND):
+the screen cleared first, so only this run's output is on it (earlier runs
+stay in the scrollback above)."
+    (format "clear && cd %s && %s\n" (shell-quote-argument (car plan)) (cdr plan)))
+
   (defun my/ide-run ()
-    "Build this project and run it in the IDE's terminal."
+    "Build this project and run it in the IDE's terminal, on a cleared screen."
     (interactive)
     (let* ((root (my/ide-root))
            (kind (my/ide-kind root))
@@ -3160,8 +3166,7 @@ or close this window (what right-click on a mode line did before)."
       (select-window win)
       (evil-insert-state)
       (with-current-buffer (window-buffer win)
-        (term-send-raw-string
-         (format "cd %s && %s\n" (shell-quote-argument (car plan)) (cdr plan))))))
+        (term-send-raw-string (my/ide-run-line plan)))))
 
   (defun my/ide-debug ()
     "Debug this program in gdb, with its windows. C2000: offer the CCS window."

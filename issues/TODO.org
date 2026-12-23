@@ -66,6 +66,12 @@ Next time: scroll down to see whether the text is below the window,
 and compare ~echo $COLUMNS~ with the pane width.
 Dec 18 2026: the ~SPC a i r~ terminal got messed up after a few runs in a
 row and had to be cleared. Maybe the same bug.
+Dec 23 2026 (zen layout): one run's program output never showed (only the
+build warnings, then the next prompt), and a long command wrapped as
+~cd /hom/~ / ~/whvod/...~. Checked right after: the terminal size matched
+the window (63 x 34) and point was at the end. New guess: the output pane
+changes width when Claude's pane opens or closes, and ansi-term loses or
+garbles lines when it redraws at the new size. Try: run, open Claude, run.
 
 *** DONE dark blue in the ansi-term is hard to read against the black background. make that blue lighter
 Emacs's default terminal blue (~blue2~, #0000ee) is now #6fa8ff, bright

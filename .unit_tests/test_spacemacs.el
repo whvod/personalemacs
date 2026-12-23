@@ -118,6 +118,7 @@ must be among the states of that `evil-define-key'."
                   my/ide-ai-switch my/ide-ai-show my/ide-ai-check
                   my/ide-copilot-buffer my/ide-server-buffer my/ide-server-from-url
                   my/ide-role-window my/repo-file my/ide-kind my/ide-compile my/ide-run
+                  my/ide-run-line
                   my/ide-debug my/ide-ccs-window my/ide-merge my/ide-merge-claude
                   my/ide-paste-image my/ide-ocr-to-clipboard my/ide-grab-image
                   my/ide-forget-layout my/ide-fresh-workspace my/ide-explorer-width
@@ -996,7 +997,8 @@ to the editor), and shows the same chat again."
 
 (ert-deftest st-ide-plans ()
   "What b (build) and r (build and run) do for each kind of project."
-  (dolist (f '(my/ide-c-out my/ide-gcc-command my/ide-compile-plan my/ide-run-plan))
+  (dolist (f '(my/ide-c-out my/ide-gcc-command my/ide-compile-plan my/ide-run-plan
+               my/ide-run-line))
     (st-load 'defun f))
   (cl-letf (((symbol-function 'my/repo-file) (lambda (_) "/repo/ide/ccs.sh")))
     (should (equal (my/ide-compile-plan "/p/" 'file "/p/src/reverse.c")
@@ -1009,6 +1011,9 @@ to the editor), and shows the same chat again."
     (should (equal (my/ide-run-plan "/p/" 'make "/p/src/ring buf.c")
                    '("/p/" . "make run FILE=src/ring\\ buf.c")))
     (should (equal (my/ide-run-plan "/p/" 'make "/p/notes.md") '("/p/" . "make run")))
+    ;; r clears the terminal's screen first, so only this run shows.
+    (should (equal (my/ide-run-line '("/my proj/" . "make run"))
+                   "clear && cd /my\\ proj/ && make run\n"))
     ;; TI's messages are relative to Debug/, so the build runs there.
     (should (equal (my/ide-compile-plan "/my proj/" 'ccs)
                    '("/my proj/Debug/" . "/repo/ide/ccs.sh build /my\\ proj")))
