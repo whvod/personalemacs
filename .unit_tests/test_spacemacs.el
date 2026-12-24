@@ -1592,7 +1592,8 @@ edge, not between the editor and the output (twice, so nothing drifts)."
       (set-window-parameter (selected-window) 'my/role nil))))
 
 (ert-deftest st-terminal-size-ignores-hidden-frame ()
-  "Terminals size to their visible windows: the server's hidden first frame
+  "Terminals size to their windows on the selected frame (a small copy on
+another frame doesn't shrink the IDE pane); the server's hidden first frame
 doesn't count, unless it's the only place the terminal shows."
   (st-load 'defun 'my/process-window-size)
   (should (member '(setq window-adjust-process-window-size-function #'my/process-window-size)
@@ -1602,10 +1603,13 @@ doesn't count, unless it's the only place the terminal shows."
             ((symbol-function 'frame-terminal) #'identity)
             ((symbol-function 'terminal-name)
              (lambda (term) (if (eq term 'hidden) "initial_terminal" "x")))
+            ((symbol-function 'selected-frame) (lambda () 'pane))
             ((symbol-function 'window-adjust-process-window-size-smallest)
              (lambda (_process windows) windows)))
     (should (equal (my/process-window-size nil '(hidden pane)) '(pane)))
-    (should (equal (my/process-window-size nil '(pane other)) '(pane other)))
+    (should (equal (my/process-window-size nil '(pane other)) '(pane)))
+    ;; Not shown on the selected frame: every visible window counts.
+    (should (equal (my/process-window-size nil '(hidden other more)) '(other more)))
     (should (equal (my/process-window-size nil '(hidden)) '(hidden)))))
 
 (ert-deftest st-ide-zen-toggle ()

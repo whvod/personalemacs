@@ -3097,15 +3097,23 @@ or close this window (what right-click on a mode line did before)."
   ;; seen, but its 23 rows made Claude draw only 23 rows in a taller pane,
   ;; leaving the bottom blank. Windows on that frame don't count.
   (defun my/process-window-size (process windows)
-    "`window-adjust-process-window-size-smallest' over WINDOWS, leaving out
-windows on the hidden initial frame (unless that's all there is)."
-    (window-adjust-process-window-size-smallest
-     process
-     (or (cl-remove-if (lambda (w)
-                         (equal (terminal-name (frame-terminal (window-frame w)))
-                                "initial_terminal"))
-                       windows)
-         windows)))
+    "`window-adjust-process-window-size-smallest' over the WINDOWS on the
+selected frame (any frame if none is), leaving out the hidden initial frame
+\(unless that's all there is).
+A terminal also shown in a small window on another frame (a 10-row copy in
+the plain Emacs frame) would otherwise shrink to it, and the IDE pane would
+show stale output from the top with the last lines cut off. Largest isn't
+the fix: it takes the height and the width from different windows."
+    (let* ((visible (or (cl-remove-if
+                         (lambda (w)
+                           (equal (terminal-name (frame-terminal (window-frame w)))
+                                  "initial_terminal"))
+                         windows)
+                        windows))
+           (here (cl-remove-if-not
+                  (lambda (w) (eq (window-frame w) (selected-frame))) visible)))
+      (window-adjust-process-window-size-smallest process (or here visible))))
+
   (setq window-adjust-process-window-size-function #'my/process-window-size)
 
   ;; gcc marks warning names as clickable links (an OSC 8 escape code).
