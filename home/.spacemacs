@@ -3242,7 +3242,14 @@ already running there."
           (set-window-buffer pane gud)
         (let ((default-directory (file-name-directory program))
               (display-buffer-overriding-action '((display-buffer-same-window))))
-          (gdb (format "gdb -i=mi %s" (shell-quote-argument program)))))
+          ;; A second `run' restarts the program on the same terminal, and
+          ;; the old one going away hangs it up: SIGHUP stopped the new one
+          ;; before main. gdb keeps that signal from the program.
+          ;; One word per argument the way gud splits them (a word that starts
+          ;; with - isn't taken for the program's name).
+          (gdb (combine-and-quote-strings
+                (list "gdb" "-i=mi" "--eval-command=handle SIGHUP nostop noprint nopass"
+                      program)))))
       (set-window-dedicated-p pane 'my/ide)
       (evil-insert-state)
       (message "gdb: break FUNCTION, run, next, p VARIABLE, continue, quit.  SPC a i r: the terminal again")))

@@ -1657,7 +1657,9 @@ splits."
             (set-frame-parameter nil 'my/ide "/tmp/")
             (set-frame-parameter nil 'my/ide-zen t) ; output pane on the right
             (my/ide-debug-start "/tmp/st.out")
-            (should (equal gdb-args "gdb -i=mi /tmp/st.out"))
+            (should (equal (split-string-and-unquote gdb-args) ; as gud splits it
+                           '("gdb" "-i=mi" "--eval-command=handle SIGHUP nostop noprint nopass"
+                             "/tmp/st.out")))
             (should-not gdb-many-windows)
             (should (equal (buffer-name (window-buffer pane)) "*gud-st.out*"))
             (should (eq (window-parameter other 'my/role) 'ide-ai)) ; untouched
