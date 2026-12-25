@@ -3218,9 +3218,10 @@ where an old warning looks like part of the new run."
 
   ;; gdb inside the IDE layout, not gdb's own six windows (those took the
   ;; whole frame, Claude's pane included). The gdb prompt goes in the output
-  ;; pane (on the right in zen, at the bottom otherwise), the program's own
-  ;; output in a pane under or beside it, and the source with its arrow in
-  ;; the editor. SPC a i r or SPC a i l gives the output pane back.
+  ;; pane (on the right in zen, at the bottom otherwise), the local
+  ;; variables and the program's own output in panes under or beside it, and
+  ;; the source with its arrow in the editor. SPC a i r or SPC a i l gives
+  ;; the output pane back.
   (defun my/ide-debug-start (program)
     "Start gdb on PROGRAM in this IDE window's output pane, or show the one
 already running there."
@@ -3233,6 +3234,7 @@ already running there."
             ;; Don't stop to ask about downloading debug info for libc.
             gdb-debuginfod-enable-setting nil)
       (my/ide-debug-io-close)
+      (setq my/ide-gdb-locals-pending t)
       (set-window-parameter pane 'my/role 'terminal)
       (set-window-dedicated-p pane nil)
       (select-window pane)
@@ -3251,37 +3253,57 @@ frame is an IDE window. Where gdb shows the source it stops in."
     (when-let ((win (and (frame-parameter nil 'my/ide) (my/ide-role-window 'editor))))
       (window--display-buffer buffer win 'reuse alist)))
 
-  (defun my/ide-display-debug-io (buffer alist)
-    "`display-buffer' action: gdb's program output, BUFFER, in a pane split
-off the output pane (under it when the pane is tall, beside it when wide),
-reused after that. Only in an IDE window."
+  (defun my/ide-display-debug-pane (buffer role)
+    "Show BUFFER in the debug pane ROLE (`debug-io' for the program's
+output, `debug-locals' for the local variables), split off the output pane
+the first time: under it in zen (the pane is a tall column on the right),
+beside it in the usual layout (a wide strip at the bottom). Only in an IDE
+window; nil elsewhere."
     (when-let ((pane (and (frame-parameter nil 'my/ide) (my/ide-role-window 'terminal))))
-      (let ((win (or (my/ide-role-window 'debug-io)
-                     (let* ((wide (> (window-total-width pane)
-                                     (* 2.5 (window-total-height pane))))
+      (let ((win (or (my/ide-role-window role)
+                     (let* ((wide (not (frame-parameter nil 'my/ide-zen)))
                             (size (if wide (window-total-width pane)
                                     (window-total-height pane))))
                        (split-window pane (- (max 6 (round (* 0.4 size))))
                                      (if wide 'right 'below))))))
-        (set-window-parameter win 'my/role 'debug-io)
+        (set-window-parameter win 'my/role role)
         (set-window-dedicated-p win nil)
-        (prog1 (window--display-buffer buffer win 'reuse alist)
+        (prog1 (window--display-buffer buffer win 'reuse)
           (set-window-dedicated-p win 'my/ide)))))
 
+  (defun my/ide-display-debug-io (buffer _alist)
+    "`display-buffer' action: gdb's program output, BUFFER, in its pane."
+    (my/ide-display-debug-pane buffer 'debug-io))
+
   (defun my/ide-debug-io-close ()
-    "Close the program-output pane gdb opened, if any."
-    (when-let ((win (my/ide-role-window 'debug-io)))
-      (delete-window win)))
+    "Close the panes gdb opened off the output pane (program output, locals)."
+    (dolist (role '(debug-io debug-locals))
+      (when-let ((win (my/ide-role-window role)))
+        (delete-window win))))
+
+  (defvar my/ide-gdb-locals-pending nil
+    "Non-nil: show the locals pane the next time the program stops.")
+
+  (defun my/ide-gdb-show-locals (&rest _)
+    "On `gdb-stopped-functions': the first stop after SPC a i d opens the
+locals pane (under the gdb prompt). Closed after that, it stays closed."
+    (when (and my/ide-gdb-locals-pending (frame-parameter nil 'my/ide))
+      (setq my/ide-gdb-locals-pending nil)
+      (unless (my/ide-role-window 'debug-locals)
+        (gdb-display-locals-buffer))))
 
   ;; Hooked into gdb's own display functions, not `display-buffer-alist':
   ;; window-purpose's `display-buffer-overriding-action' wins over that, and
   ;; sent the program output into the editor.
   (defun my/ide-gdb-display-buffer (orig buf)
-    "Around `gdb-display-buffer': the program output, BUF, in the IDE's
-program-output pane (`my/ide-display-debug-io'); anything else as before."
-    (or (and (string-prefix-p "*input/output of " (buffer-name buf))
-             (my/ide-display-debug-io buf nil))
-        (funcall orig buf)))
+    "Around `gdb-display-buffer': the program output and the locals, BUF,
+in their panes off the IDE's output pane; anything else as before."
+    (let ((name (buffer-name buf)))
+      (or (cond ((string-prefix-p "*input/output of " name)
+                 (my/ide-display-debug-pane buf 'debug-io))
+                ((string-prefix-p "*locals of " name)
+                 (my/ide-display-debug-pane buf 'debug-locals)))
+          (funcall orig buf))))
 
   (defun my/ide-gdb-source-window (orig buf)
     "Around `gdb-display-source-buffer': the source gdb stops in, BUF, where
@@ -3292,7 +3314,8 @@ it already shows, else in the IDE's editor; outside the IDE, as before."
 
   (with-eval-after-load 'gdb-mi
     (advice-add 'gdb-display-buffer :around #'my/ide-gdb-display-buffer)
-    (advice-add 'gdb-display-source-buffer :around #'my/ide-gdb-source-window))
+    (advice-add 'gdb-display-source-buffer :around #'my/ide-gdb-source-window)
+    (add-hook 'gdb-stopped-functions #'my/ide-gdb-show-locals))
 
   (defun my/ide-ccs-window ()
     "Start Code Composer Studio 12.8.1 (its own window)."

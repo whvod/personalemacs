@@ -135,6 +135,12 @@ issues (one heading = one issue). Needs ~gh auth login~.
 While moving through the theme list (~SPC T s~, ~themes-megapack~), each
 theme shows on the whole Emacs window right away. RET keeps it; C-g puts
 the old theme (~ujelly~) back.
+*** TODO Debug locals pane: reorder variables by dragging
+Asked Dec 25, 2026. SPC a i d now shows gdb's locals pane under the gdb
+prompt (sorted the way gdb lists them). Wanted: drag a variable (or
+M-up / M-down on its line) to keep the ones I care about at the top, and
+keep that order across steps and runs of the same function. Until then,
+gdb's ~display EXPR~ prints chosen expressions in the order added.
 *** TODO Git aliases launch a full git view in a new Emacs
 A nice, fully featured git setup that clearly shows what's going on.
 Maybe a new alias: a supercharged git status / summary.

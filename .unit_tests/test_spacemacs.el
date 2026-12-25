@@ -121,6 +121,7 @@ must be among the states of that `evil-define-key'."
                   my/ide-run-line
                   my/ide-debug my/ide-debug-start my/ide-display-in-editor
                   my/ide-display-debug-io my/ide-debug-io-close
+                  my/ide-display-debug-pane my/ide-gdb-show-locals
                   my/ide-gdb-display-buffer my/ide-gdb-source-window
                   my/ide-ccs-window my/ide-merge my/ide-merge-claude
                   my/ide-paste-image my/ide-ocr-to-clipboard my/ide-grab-image
@@ -1619,12 +1620,15 @@ doesn't count, unless it's the only place the terminal shows."
 ;; gdb used to open its six windows over the whole IDE window, Claude's pane
 ;; included.
 (ert-deftest st-ide-debug-stays-in-layout ()
-  "SPC a i d: gdb's prompt in the output pane, its program output split off
-that pane, the source in the editor; SPC a i r closes the output split."
+  "SPC a i d: gdb's prompt in the output pane, the locals and the program
+output split off that pane, the source in the editor; SPC a i r closes the
+splits."
   (dolist (f '(my/ide-debug-start my/ide-display-in-editor my/ide-display-debug-io
                my/ide-debug-io-close my/ide-role-window
-               my/ide-gdb-display-buffer my/ide-gdb-source-window))
+               my/ide-gdb-display-buffer my/ide-gdb-source-window
+               my/ide-display-debug-pane my/ide-gdb-show-locals))
     (st-load 'defun f))
+  (st-load 'defvar 'my/ide-gdb-locals-pending)
   ;; Hooked into gdb itself: window-purpose overrides `display-buffer-alist'.
   (should (cl-some (lambda (f) (equal f '(advice-add 'gdb-display-buffer :around
                                                      #'my/ide-gdb-display-buffer)))
@@ -1638,6 +1642,7 @@ that pane, the source in the editor; SPC a i r closes the output split."
          (other (split-window editor 20 'right)) ; e.g. the AI pane
          (src (get-buffer-create "st-src.c"))
          (io (get-buffer-create "*input/output of st.out*"))
+         (locals (get-buffer-create "*locals of st.out*"))
          (orig (lambda (_buf) 'gdb-default))
          gdb-args)
     (set-window-parameter editor 'my/role 'editor)
@@ -1650,6 +1655,7 @@ that pane, the source in the editor; SPC a i r closes the output split."
       (unwind-protect
           (progn
             (set-frame-parameter nil 'my/ide "/tmp/")
+            (set-frame-parameter nil 'my/ide-zen t) ; output pane on the right
             (my/ide-debug-start "/tmp/st.out")
             (should (equal gdb-args "gdb -i=mi /tmp/st.out"))
             (should-not gdb-many-windows)
@@ -1659,20 +1665,36 @@ that pane, the source in the editor; SPC a i r closes the output split."
             ;; gdb's other buffers (locals...) as gdb would show them.
             (let ((w (my/ide-gdb-display-buffer orig io)))
               (should (eq (window-parameter w 'my/role) 'debug-io))
+              (should (eq (window-in-direction 'below pane) w)) ; zen: stacked
               (should (eq (my/ide-gdb-display-buffer orig io) w))
               (should (= 4 (length (window-list nil 'nomini)))))
             (should (eq (my/ide-gdb-display-buffer orig src) 'gdb-default))
+            ;; The first stop opens the locals, under the gdb prompt; once.
+            (should my/ide-gdb-locals-pending)
+            (cl-letf (((symbol-function 'gdb-display-locals-buffer)
+                       (lambda () (my/ide-gdb-display-buffer orig locals))))
+              (my/ide-gdb-show-locals 'stopped)
+              (let ((w (my/ide-role-window 'debug-locals)))
+                (should (eq (window-buffer w) locals))
+                (should (eq (window-in-direction 'below pane) w)))
+              (should-not my/ide-gdb-locals-pending)
+              (delete-window (my/ide-role-window 'debug-locals))
+              (my/ide-gdb-show-locals 'stopped)
+              (should-not (my/ide-role-window 'debug-locals)))
+            (my/ide-gdb-display-buffer orig locals)
             ;; The source it stops in goes in the editor.
             (should (eq (my/ide-gdb-source-window orig src) editor))
             (should (eq (window-buffer editor) src))
             (my/ide-debug-io-close)
             (should-not (my/ide-role-window 'debug-io))
+            (should-not (my/ide-role-window 'debug-locals))
             ;; Outside an IDE window, both actions pass.
             (set-frame-parameter nil 'my/ide nil)
             (should-not (my/ide-display-in-editor src nil))
             (should-not (my/ide-display-debug-io io nil)))
         (set-frame-parameter nil 'my/ide nil)
-        (dolist (b (list src io (get-buffer "*gud-st.out*")))
+        (set-frame-parameter nil 'my/ide-zen nil)
+        (dolist (b (list src io locals (get-buffer "*gud-st.out*")))
           (when (buffer-live-p b) (kill-buffer b)))
         (st-only-window)))))
 
