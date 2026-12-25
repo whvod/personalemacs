@@ -60,7 +60,7 @@ terminal, and an AI pane you show and hide. The startup window is left alone.
 | `SPC a i s` | switch this window's AI: claude, copilot or personalserver (the old one keeps running) |
 | `SPC a i b` | build: CCS project → CCS 12.8.1 builds it; Makefile → `make`; else this `.c` file with gcc → `NAME.out` |
 | `SPC a i r` | build and run in the IDE's terminal (CCS: load onto the board and run) |
-| `SPC a i d` | debug in gdb (locals, stack, breakpoints windows); CCS: offers the CCS window |
+| `SPC a i d` | debug in gdb, inside the IDE layout: the gdb prompt in the output pane, the program's output under it, the source (with the arrow) in the editor; the AI pane stays. `SPC a i r` gives the terminal back. CCS: offers the CCS window |
 | `SPC a i D` | open Code Composer Studio |
 | `SPC a i m` | 3-way merge of a conflicted file (picks one if this isn't) |
 | `SPC a i M` | ask Claude to resolve a conflicted file |
@@ -69,7 +69,9 @@ terminal, and an AI pane you show and hide. The startup window is left alone.
 
 Build errors: `RET` on one, or `SPC e n` / `SPC e p`, jumps to the line.
 In gdb: `C-x C-a C-b` sets a breakpoint on this line; the gud buffer takes
-gdb commands (`run`, `next`, `step`, `print x`).
+gdb commands (`break f`, `run`, `next`, `step`, `print x`, `continue`,
+`quit`). Locals, stack and breakpoints windows: `M-x
+gdb-display-locals-buffer` and the like.
 
 3-way merge (four panes: yours | theirs, result | ancestor), in a window
 of its own with an analysis on the left: what's merging into what, each
