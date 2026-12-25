@@ -3240,15 +3240,22 @@ already running there."
       (select-window pane)
       (if (and gud (get-buffer-process gud))
           (set-window-buffer pane gud)
+        ;; A finished session's buffer: gdb can't start over in it (its old
+        ;; prompts are read-only text).
+        (when gud
+          (let ((kill-buffer-query-functions nil)) (kill-buffer gud)))
         (let ((default-directory (file-name-directory program))
               (display-buffer-overriding-action '((display-buffer-same-window))))
           ;; A second `run' restarts the program on the same terminal, and
-          ;; the old one going away hangs it up: SIGHUP stopped the new one
-          ;; before main. gdb keeps that signal from the program.
-          ;; One word per argument the way gud splits them (a word that starts
-          ;; with - isn't taken for the program's name).
+          ;; the old one going away hangs it up: SIGHUP, then SIGCONT, stopped
+          ;; the new one before main. gdb doesn't stop for them (and keeps
+          ;; SIGHUP from the program). One word per argument the way gud
+          ;; splits them (a word that starts with - isn't taken for the
+          ;; program's name).
           (gdb (combine-and-quote-strings
-                (list "gdb" "-i=mi" "--eval-command=handle SIGHUP nostop noprint nopass"
+                (list "gdb" "-i=mi"
+                      "--eval-command=handle SIGHUP nostop noprint nopass"
+                      "--eval-command=handle SIGCONT nostop noprint pass"
                       program)))))
       (set-window-dedicated-p pane 'my/ide)
       (evil-insert-state)
