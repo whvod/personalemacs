@@ -141,6 +141,13 @@ prompt (sorted the way gdb lists them). Wanted: drag a variable (or
 M-up / M-down on its line) to keep the ones I care about at the top, and
 keep that order across steps and runs of the same function. Until then,
 gdb's ~display EXPR~ prints chosen expressions in the order added.
+*** TODO gdb pane: send its screen to Claude ("what am I looking at?")
+Asked Dec 25, 2026; wait until I'm fluent in gdb (break, next, p,
+display, bt, watch) so it doesn't replace learning the commands. A key in
+the gdb pane sends its last screen (and the source line) to the AI pane
+with a question. Claude explains and suggests commands; I type them. If it
+ever offers to run one: show it first, and never commands that change the
+program (p x++, set var, call) without asking.
 *** TODO Git aliases launch a full git view in a new Emacs
 A nice, fully featured git setup that clearly shows what's going on.
 Maybe a new alias: a supercharged git status / summary.
