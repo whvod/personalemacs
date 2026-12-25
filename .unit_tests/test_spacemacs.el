@@ -119,7 +119,10 @@ must be among the states of that `evil-define-key'."
                   my/ide-copilot-buffer my/ide-server-buffer my/ide-server-from-url
                   my/ide-role-window my/repo-file my/ide-kind my/ide-compile my/ide-run
                   my/ide-run-line
-                  my/ide-debug my/ide-ccs-window my/ide-merge my/ide-merge-claude
+                  my/ide-debug my/ide-debug-start my/ide-display-in-editor
+                  my/ide-display-debug-io my/ide-debug-io-close
+                  my/ide-gdb-display-buffer my/ide-gdb-source-window
+                  my/ide-ccs-window my/ide-merge my/ide-merge-claude
                   my/ide-paste-image my/ide-ocr-to-clipboard my/ide-grab-image
                   my/ide-forget-layout my/ide-fresh-workspace my/ide-explorer-width
                   my/ide-merge-done my/ide-lsp-folder
@@ -1612,6 +1615,66 @@ doesn't count, unless it's the only place the terminal shows."
     ;; Not shown on the selected frame: every visible window counts.
     (should (equal (my/process-window-size nil '(hidden other more)) '(other more)))
     (should (equal (my/process-window-size nil '(hidden)) '(hidden)))))
+
+;; gdb used to open its six windows over the whole IDE window, Claude's pane
+;; included.
+(ert-deftest st-ide-debug-stays-in-layout ()
+  "SPC a i d: gdb's prompt in the output pane, its program output split off
+that pane, the source in the editor; SPC a i r closes the output split."
+  (dolist (f '(my/ide-debug-start my/ide-display-in-editor my/ide-display-debug-io
+               my/ide-debug-io-close my/ide-role-window
+               my/ide-gdb-display-buffer my/ide-gdb-source-window))
+    (st-load 'defun f))
+  ;; Hooked into gdb itself: window-purpose overrides `display-buffer-alist'.
+  (should (cl-some (lambda (f) (equal f '(advice-add 'gdb-display-buffer :around
+                                                     #'my/ide-gdb-display-buffer)))
+                   (st-find 'advice-add)))
+  (should (cl-some (lambda (f) (equal f '(advice-add 'gdb-display-source-buffer :around
+                                                     #'my/ide-gdb-source-window)))
+                   (st-find 'advice-add)))
+  (st-only-window)
+  (let* ((editor (selected-window))
+         (pane (split-window editor -30 'right))
+         (other (split-window editor 20 'right)) ; e.g. the AI pane
+         (src (get-buffer-create "st-src.c"))
+         (io (get-buffer-create "*input/output of st.out*"))
+         (orig (lambda (_buf) 'gdb-default))
+         gdb-args)
+    (set-window-parameter editor 'my/role 'editor)
+    (set-window-parameter pane 'my/role 'terminal)
+    (set-window-parameter other 'my/role 'ide-ai)
+    (cl-letf (((symbol-function 'gdb)
+               (lambda (cmd) (setq gdb-args cmd)
+                 (pop-to-buffer (get-buffer-create "*gud-st.out*"))))
+              ((symbol-function 'evil-insert-state) #'ignore))
+      (unwind-protect
+          (progn
+            (set-frame-parameter nil 'my/ide "/tmp/")
+            (my/ide-debug-start "/tmp/st.out")
+            (should (equal gdb-args "gdb -i=mi /tmp/st.out"))
+            (should-not gdb-many-windows)
+            (should (equal (buffer-name (window-buffer pane)) "*gud-st.out*"))
+            (should (eq (window-parameter other 'my/role) 'ide-ai)) ; untouched
+            ;; Program output: a split of the output pane, reused after that;
+            ;; gdb's other buffers (locals...) as gdb would show them.
+            (let ((w (my/ide-gdb-display-buffer orig io)))
+              (should (eq (window-parameter w 'my/role) 'debug-io))
+              (should (eq (my/ide-gdb-display-buffer orig io) w))
+              (should (= 4 (length (window-list nil 'nomini)))))
+            (should (eq (my/ide-gdb-display-buffer orig src) 'gdb-default))
+            ;; The source it stops in goes in the editor.
+            (should (eq (my/ide-gdb-source-window orig src) editor))
+            (should (eq (window-buffer editor) src))
+            (my/ide-debug-io-close)
+            (should-not (my/ide-role-window 'debug-io))
+            ;; Outside an IDE window, both actions pass.
+            (set-frame-parameter nil 'my/ide nil)
+            (should-not (my/ide-display-in-editor src nil))
+            (should-not (my/ide-display-debug-io io nil)))
+        (set-frame-parameter nil 'my/ide nil)
+        (dolist (b (list src io (get-buffer "*gud-st.out*")))
+          (when (buffer-live-p b) (kill-buffer b)))
+        (st-only-window)))))
 
 (ert-deftest st-ide-zen-toggle ()
   "SPC a i z switches the layout both ways; SPC a i l keeps the one that's on;
