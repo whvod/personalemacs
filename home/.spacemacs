@@ -3058,7 +3058,8 @@ or close this window (what right-click on a mode line did before)."
   ;;         it without its window (ide/ccs.sh), r loads it onto the board
   ;;         and runs it; C2000 has no gdb, so d offers the CCS window
   ;;   make  a Makefile: make; r runs `make run', with FILE=the file you're
-  ;;         in when it's a C file (a Makefile that knows FILE runs that one)
+  ;;         in when it's a C or C++ (.cpp) file (a Makefile that knows FILE
+  ;;         runs that one)
   ;;   file  anything else: the C file you're in, with gcc, into NAME.out
   ;; b shows the compiler's messages in a list: RET or SPC e n jumps to each
   ;; error (TI's "file", line N: error #… too). r runs in the IDE's terminal,
@@ -3145,7 +3146,7 @@ the fix: it takes the height and the width from different windows."
       ('ccs (let ((script (shell-quote-argument (my/repo-file "ide/ccs.sh")))
                   (dir (shell-quote-argument (directory-file-name root))))
               (cons root (format "%s build %s && %s load %s" script dir script dir))))
-      ('make (cons root (if (and file (string-match-p "\\.c\\'" file))
+      ('make (cons root (if (and file (string-match-p "\\.\\(c\\|cpp\\)\\'" file))
                             (format "make run FILE=%s"
                                     (shell-quote-argument (file-relative-name file root)))
                           "make run")))
@@ -3168,12 +3169,15 @@ the fix: it takes the height and the width from different windows."
 
   (defun my/ide-run-line (plan)
     "What `my/ide-run' types into the terminal for PLAN (DIRECTORY . COMMAND):
-the screen cleared first, so only this run's output is on it (earlier runs
-stay in the scrollback above)."
-    (format "clear && cd %s && %s\n" (shell-quote-argument (car plan)) (cdr plan)))
+a terminal reset first (ESC c, which ansi-term handles by erasing the whole
+buffer), so the pane holds only this run's output. `clear' wasn't enough:
+it clears the screen but keeps earlier runs in the scrollback right above,
+where an old warning looks like part of the new run."
+    (format "printf '\\033c' && cd %s && %s\n"
+            (shell-quote-argument (car plan)) (cdr plan)))
 
   (defun my/ide-run ()
-    "Build this project and run it in the IDE's terminal, on a cleared screen."
+    "Build this project and run it in the IDE's terminal, wiped first."
     (interactive)
     (let* ((root (my/ide-root))
            (kind (my/ide-kind root))

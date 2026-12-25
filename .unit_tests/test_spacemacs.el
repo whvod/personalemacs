@@ -1011,9 +1011,10 @@ to the editor), and shows the same chat again."
     (should (equal (my/ide-run-plan "/p/" 'make "/p/src/ring buf.c")
                    '("/p/" . "make run FILE=src/ring\\ buf.c")))
     (should (equal (my/ide-run-plan "/p/" 'make "/p/notes.md") '("/p/" . "make run")))
-    ;; r clears the terminal's screen first, so only this run shows.
+    ;; r resets the terminal first (ESC c erases the whole buffer, scrollback
+    ;; included), so only this run shows.
     (should (equal (my/ide-run-line '("/my proj/" . "make run"))
-                   "clear && cd /my\\ proj/ && make run\n"))
+                   "printf '\\033c' && cd /my\\ proj/ && make run\n"))
     ;; TI's messages are relative to Debug/, so the build runs there.
     (should (equal (my/ide-compile-plan "/my proj/" 'ccs)
                    '("/my proj/Debug/" . "/repo/ide/ccs.sh build /my\\ proj")))
