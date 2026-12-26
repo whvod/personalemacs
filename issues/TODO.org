@@ -73,6 +73,10 @@ the window (63 x 34) and point was at the end. New guess: the output pane
 changes width when Claude's pane opens or closes, and ansi-term loses or
 garbles lines when it redraws at the new size. Try: run, open Claude, run.
 
+Dec 25, 2026: probably the same cause as output vanishing after a line
+wider than the pane: ~term-suppress-hard-newline~ (obsolete since Emacs
+27) confused term.el about the cursor's row, and zsh's prompt then erased
+text. Removed from .spacemacs; check whether typing still goes invisible.
 *** DONE dark blue in the ansi-term is hard to read against the black background. make that blue lighter
 Emacs's default terminal blue (~blue2~, #0000ee) is now #6fa8ff, bright
 blue #9cc4ff (~my/term-blue~ in =home/.spacemacs=). Applies to ansi-term,

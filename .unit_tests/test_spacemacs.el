@@ -118,7 +118,7 @@ must be among the states of that `evil-define-key'."
                   my/ide-ai-switch my/ide-ai-show my/ide-ai-check
                   my/ide-copilot-buffer my/ide-server-buffer my/ide-server-from-url
                   my/ide-role-window my/repo-file my/ide-kind my/ide-compile my/ide-run
-                  my/ide-run-line
+                  my/ide-run-line my/ide-term-drop-scrollback
                   my/ide-debug my/ide-debug-start my/ide-display-in-editor
                   my/ide-display-debug-io my/ide-debug-io-close
                   my/ide-display-debug-pane my/ide-gdb-show-locals
@@ -1015,10 +1015,10 @@ to the editor), and shows the same chat again."
     (should (equal (my/ide-run-plan "/p/" 'make "/p/src/ring buf.c")
                    '("/p/" . "make run FILE=src/ring\\ buf.c")))
     (should (equal (my/ide-run-plan "/p/" 'make "/p/notes.md") '("/p/" . "make run")))
-    ;; r resets the terminal first (ESC c erases the whole buffer, scrollback
-    ;; included), so only this run shows.
+    ;; r clears the screen first (and drops the scrollback), so only this
+    ;; run shows. Not ESC c: term.el then lost output after a long line.
     (should (equal (my/ide-run-line '("/my proj/" . "make run"))
-                   "printf '\\033c' && cd /my\\ proj/ && make run\n"))
+                   "clear && cd /my\\ proj/ && make run\n"))
     ;; TI's messages are relative to Debug/, so the build runs there.
     (should (equal (my/ide-compile-plan "/my proj/" 'ccs)
                    '("/my proj/Debug/" . "/repo/ide/ccs.sh build /my\\ proj")))
@@ -1701,6 +1701,38 @@ splits."
         (dolist (b (list src io locals (get-buffer "*gud-st.out*")))
           (when (buffer-live-p b) (kill-buffer b)))
         (st-only-window)))))
+
+;; ESC c (term.el's reset) lost all output after the first line wider than
+;; the pane; earlier, `clear' alone kept old runs in the scrollback.
+(ert-deftest st-ide-run-pane-keeps-long-output ()
+  "The run pane drops its scrollback but keeps the screen, and a program's
+lines wider than the pane all arrive."
+  ;; With it on, output after a line wider than the pane vanished (Dec 25).
+  (should-not (cl-some (lambda (f) (memq 'term-suppress-hard-newline f))
+                       (st-find 'setq)))
+  (require 'term)
+  (st-load 'defun 'my/ide-term-drop-scrollback)
+  (let ((buf (generate-new-buffer "st-term")))
+    (unwind-protect
+        (with-current-buffer buf
+          (term-mode)
+          (setq term-width 20 term-height 5)
+          (term--reset-scroll-region)
+          (setq-local term-home-marker (copy-marker (point-min)))
+          (let ((proc (start-process "st-term" buf "true")))
+            (set-process-filter proc #'ignore)
+            (dolist (line '("old run 1" "old run 2" "old run 3" "old run 4"
+                            "old run 5" "old run 6" "old run 7"))
+              (term-emulate-terminal proc (concat line "\r\n")))
+            (my/ide-term-drop-scrollback buf)
+            (should-not (string-match-p "old run 1" (buffer-string)))
+            (should (string-match-p "old run 7" (buffer-string)))
+            (term-emulate-terminal proc "\e[H\e[J") ; what `clear' sends
+            (term-emulate-terminal
+             proc (concat "short\r\n" (make-string 50 ?x) "\r\nAFTER\r\n"))
+            (should (string-match-p "AFTER" (buffer-string)))
+            (should-not (string-match-p "old run" (buffer-string)))))
+      (kill-buffer buf))))
 
 (ert-deftest st-ide-zen-toggle ()
   "SPC a i z switches the layout both ways; SPC a i l keeps the one that's on;

@@ -1147,9 +1147,11 @@ C-c and C-x stay Emacs prefixes; C-g, C-h and C-y keep their Emacs jobs.")
     "Mouse drags select (right-click > Copy copies); copy mode is read-only."
     (setq-local mouse-drag-copy-region nil)
     (setq-local term-line-mode-buffer-read-only t))
-  ;; Don't break long output lines with real newlines, or copied commands
-  ;; and paths come out chopped into window-width lines.
-  (setq term-suppress-hard-newline t)
+  ;; No `term-suppress-hard-newline' (obsolete since Emacs 27): with it on,
+  ;; a line wider than the pane threw off term.el's idea of the cursor's
+  ;; row, and zsh's prompt (clear to the end of the screen) then erased the
+  ;; output above it. Copying doesn't need it: term marks the newlines it
+  ;; adds to wrap a long line, and copies leave them out.
   (add-hook 'term-mode-hook #'my/term-setup)
 
   (with-eval-after-load 'evil-escape
@@ -3169,12 +3171,19 @@ the fix: it takes the height and the width from different windows."
 
   (defun my/ide-run-line (plan)
     "What `my/ide-run' types into the terminal for PLAN (DIRECTORY . COMMAND):
-a terminal reset first (ESC c, which ansi-term handles by erasing the whole
-buffer), so the pane holds only this run's output. `clear' wasn't enough:
-it clears the screen but keeps earlier runs in the scrollback right above,
-where an old warning looks like part of the new run."
-    (format "printf '\\033c' && cd %s && %s\n"
-            (shell-quote-argument (car plan)) (cdr plan)))
+the screen cleared first. `my/ide-run' deletes the scrollback above it, so
+the pane holds only this run's output. (Not ESC c: after term.el's reset,
+the first line wider than the pane made it drop the rest of the output.)"
+    (format "clear && cd %s && %s\n" (shell-quote-argument (car plan)) (cdr plan)))
+
+  (defun my/ide-term-drop-scrollback (buf)
+    "Delete the lines above terminal BUF's screen (earlier runs that
+scrolled up), so an old warning can't pass for part of the next run. The
+screen itself stays: `clear' wipes that."
+    (with-current-buffer buf
+      (when (and (derived-mode-p 'term-mode) (markerp term-home-marker))
+        (let ((inhibit-read-only t))
+          (delete-region (point-min) term-home-marker)))))
 
   (defun my/ide-run ()
     "Build this project and run it in the IDE's terminal, wiped first."
@@ -3187,7 +3196,16 @@ where an old warning looks like part of the new run."
                     (split-window (window-main-window) -12 'below))))
       (save-some-buffers t (lambda () (and buffer-file-name
                                            (file-in-directory-p buffer-file-name root))))
-      (my/ide-debug-io-close)           ; gdb's program-output pane, if open
+      ;; gdb's panes, if open. Closing them makes the terminal taller: let it
+      ;; take its new size now, or the resize lands mid-run and the prompt
+      ;; overwrites the program's output.
+      (when (or (my/ide-role-window 'debug-io) (my/ide-role-window 'debug-locals))
+        (my/ide-debug-io-close)
+        (set-window-dedicated-p win nil)
+        (with-selected-window win (my/ide-terminal root))
+        (redisplay t)
+        (window--adjust-process-windows)
+        (sit-for 0.3))                  ; the shell redraws its prompt first
       (set-window-parameter win 'my/role 'terminal)
       (set-window-dedicated-p win nil)
       (with-selected-window win
@@ -3195,6 +3213,7 @@ where an old warning looks like part of the new run."
       (set-window-dedicated-p win 'my/ide)
       (select-window win)
       (evil-insert-state)
+      (my/ide-term-drop-scrollback (window-buffer win))
       (with-current-buffer (window-buffer win)
         (term-send-raw-string (my/ide-run-line plan)))))
 
